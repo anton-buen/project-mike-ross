@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mike Ross</title>
+  <link rel="stylesheet" href="./popup.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Section 7.4: Tailored Minimalist Header -->
+    <header class="app-header">
+      <div class="brand">
+        <svg class="brand-mark" width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="#FAFAFA" stroke="#111315" stroke-width="1.5"/>
+          <polygon points="3,6 7.5,4.2 9.2,10 7.6,11 11.2,21 3,21" fill="#111315"/>
+          <polygon points="21,6 16.5,4.2 14.8,10 16.4,11 12.8,21 21,21" fill="#111315"/>
+          <polygon points="10.2,6.5 13.8,6.5 13.1,9.3 10.9,9.3" fill="#1E3A5F"/>
+          <polygon points="10.9,9.8 13.1,9.8 14.1,17.2 12,20 9.9,17.2" fill="#1E3A5F"/>
+          <polygon points="7.5,4.2 12,6.6 9.3,8.5" fill="#FFFFFF" stroke="#111315" stroke-width="1" stroke-linejoin="round"/>
+          <polygon points="16.5,4.2 12,6.6 14.7,8.5" fill="#FFFFFF" stroke="#111315" stroke-width="1" stroke-linejoin="round"/>
+        </svg>
+        <span class="brand-wordmark">MIKE ROSS</span>
+      </div>
+
+      <button
+        id="settings-toggle"
+        class="icon-btn"
+        type="button"
+        aria-label="Preferences"
+        aria-expanded="false"
+        aria-controls="settings-panel"
+        title="Preferences"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
+    </header>
+
+    <!-- Collapsible Preferences Sheet -->
+    <section id="settings-panel" class="settings-sheet" hidden>
+      <div class="settings-card">
+        <div class="settings-row">
+          <div>
+            <div class="settings-title">Default priority</div>
+            <div class="settings-sub">Applied to new reminders</div>
+          </div>
+          <select id="setting-default-priority" class="input-select input-select-compact">
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+          </select>
+        </div>
+
+        <div class="settings-divider"></div>
+
+        <div class="settings-row">
+          <div>
+            <div class="settings-title">Smart parsing</div>
+            <div class="settings-sub">100% private &amp; local</div>
+          </div>
+          <span id="ai-status-badge" class="status-pill">Checking...</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- iOS-Style Capsule Segmented Tab Bar -->
+    <div class="nav-wrap">
+      <nav class="capsule-nav" role="tablist" aria-label="Views">
+        <button class="capsule-tab" role="tab" type="button" data-tab="scan" aria-selected="false" aria-controls="panel-scan">
+          Scan Page
+        </button>
+        <button class="capsule-tab is-active" role="tab" type="button" data-tab="clip" aria-selected="true" aria-controls="panel-clip">
+          Clip
+        </button>
+        <button class="capsule-tab" role="tab" type="button" data-tab="recall" aria-selected="false" aria-controls="panel-recall">
+          Recall
+        </button>
+        <button class="capsule-tab" role="tab" type="button" data-tab="briefing" aria-selected="false" aria-controls="panel-briefing">
+          <span>Briefing</span>
+          <span id="briefing-count" class="tab-badge" hidden>0</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- Scrollable Grouped Viewport -->
+    <main class="viewport">
+      <!-- TAB 1: SCAN PAGE -->
+      <section id="panel-scan" class="tab-panel" role="tabpanel" data-panel="scan" hidden>
+        <div class="squircle-card hero-card">
+          <div class="hero-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="9" y1="13" x2="15" y2="13"></line>
+              <line x1="9" y1="17" x2="13" y2="17"></line>
+            </svg>
+          </div>
+          <h2 class="card-heading">Turn Any Page into an Action Plan</h2>
+          <p class="card-copy">
+            Extract every deadline, task, and meeting from emails, syllabi, or docs in one pass—with deep-links back to the exact sentence.
+          </p>
+          <div class="stack-actions">
+            <button type="button" class="btn btn-primary btn-pill btn-block" disabled>
+              Scan This Page · Coming Next
+            </button>
+            <button type="button" id="jump-to-clip-btn" class="btn btn-secondary btn-pill btn-block">
+              Add a Reminder Now
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: CLIP (Progressive Disclosure Quick Capture + Up Next) -->
+      <section id="panel-clip" class="tab-panel" role="tabpanel" data-panel="clip">
+        <!-- Subtle Capture Mode Selector -->
+        <div class="mode-strip" role="group" aria-label="Capture mode">
+          <button type="button" class="mode-pill is-active">Text</button>
+          <button type="button" class="mode-pill" disabled title="Screenshot region capture arrives in Phase 4">
+            Screenshot <span class="soon-dot">Soon</span>
+          </button>
+          <button type="button" class="mode-pill" disabled title="Voice note capture arrives in Phase 4">
+            Voice <span class="soon-dot">Soon</span>
+          </button>
+        </div>
+
+        <!-- Elevated Squircle Capture Card -->
+        <form id="item-form" class="squircle-card capture-card" novalidate>
+          <label for="quick-capture-input" class="sr-only">Quick reminder</label>
+          <textarea
+            id="quick-capture-input"
+            class="capture-textarea"
+            rows="2"
+            maxlength="300"
+            placeholder="Remind me to..."
+          ></textarea>
+
+          <!-- Live Instant Parsed Preview Chips -->
+          <div id="preview-chips" class="preview-chips" hidden aria-live="polite"></div>
+
+          <!-- Primary Capture Bar: Disclosure Toggle + Save Pill -->
+          <div class="capture-bar">
+            <div class="capture-bar-left">
+              <button
+                type="button"
+                id="toggle-details-btn"
+                class="disclosure-btn"
+                aria-expanded="false"
+                aria-controls="details-drawer"
+              >
+                <span id="toggle-details-label">Edit details</span>
+                <svg class="chevron-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
+
+              <button type="button" id="clear-draft-btn" class="text-btn" hidden>
+                Clear
+              </button>
+            </div>
+
+            <button type="submit" id="save-item-btn" class="btn btn-primary btn-pill btn-save">
+              Save
+            </button>
+          </div>
+
+          <!-- Progressive Disclosure: Detailed Fields -->
+          <div id="details-drawer" class="details-drawer" hidden>
+            <div class="field-group">
+              <label for="field-title" class="field-label">Title</label>
+              <input
+                id="field-title"
+                name="title"
+                type="text"
+                class="input-control"
+                maxlength="60"
+                placeholder="What needs to get done?"
+              >
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-group">
+                <label for="field-type" class="field-label">Type</label>
+                <select id="field-type" name="item_type" class="input-control input-select">
+                  <option value="task">Task</option>
+                  <option value="event">Event</option>
+                  <option value="unknown">Other</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="field-priority" class="field-label">Priority</label>
+                <select id="field-priority" name="priority" class="input-control input-select">
+                  <option value="low">Low</option>
+                  <option value="medium" selected>Medium</option>
+                  <option value="high">High</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field-grid-2">
+              <div class="field-group">
+                <label for="field-due-date" class="field-label">Date</label>
+                <input id="field-due-date" name="due_date" type="date" class="input-control">
+              </div>
+
+              <div class="field-group">
+                <label for="field-due-time" class="field-label">Time</label>
+                <input id="field-due-time" name="due_time" type="time" class="input-control">
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="field-notes" class="field-label">Notes &amp; tags</label>
+              <input
+                id="field-notes"
+                name="description"
+                type="text"
+                class="input-control"
+                maxlength="200"
+                placeholder="Optional context or #tags"
+              >
+            </div>
+          </div>
+
+          <p id="form-feedback" class="form-feedback" role="status" aria-live="polite" hidden></p>
+        </form>
+
+        <!-- Human-Centric Saved Section -->
+        <div class="list-section">
+          <div class="section-bar">
+            <h2 class="section-title">Up Next</h2>
+            <span id="clip-saved-summary" class="section-meta"></span>
+          </div>
+          <div id="clip-items-list" class="items-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: RECALL -->
+      <section id="panel-recall" class="tab-panel" role="tabpanel" data-panel="recall" hidden>
+        <div class="search-box">
+          <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input
+            id="recall-search-input"
+            type="search"
+            class="search-input"
+            placeholder="Search tasks, notes, or #tags"
+          >
+        </div>
+
+        <p class="subtle-hint-banner">
+          When you revisit a page with open tasks, Mike Ross will quietly surface them here.
+        </p>
+
+        <div id="recall-items-list" class="items-list"></div>
+      </section>
+
+      <!-- TAB 4: BRIEFING -->
+      <section id="panel-briefing" class="tab-panel" role="tabpanel" data-panel="briefing" hidden>
+        <div class="squircle-card stats-card">
+          <div class="stat-item">
+            <span id="stat-open" class="stat-number">0</span>
+            <span class="stat-caption">Open</span>
+          </div>
+          <div class="stat-divider"></div>
+          <div class="stat-item">
+            <span id="stat-today" class="stat-number">0</span>
+            <span class="stat-caption">Today</span>
+          </div>
+          <div class="stat-divider"></div>
+          <div class="stat-item">
+            <span id="stat-done" class="stat-number">0</span>
+            <span class="stat-caption">Done</span>
+          </div>
+        </div>
+
+        <div id="briefing-items-list" class="items-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="./popup.js"></script>
+</body>
+</html>

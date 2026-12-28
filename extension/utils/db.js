@@ -1,0 +1,421 @@
+/**
+ * Project Mike Ross — Local Storage & IndexedDB Layer (Section 4)
+ *
+ * Manages:
+ * 1. IndexedDB database `MikeRossDB` (Version 1) with `items` and `sync_queue` object stores.
+ * 2. User preferences in `chrome.storage.local` (`settings` key).
+ *
+ * Safe to import from both `popup.js` and the MV3 `background.js` service worker.
+ */
+
+export const DB_NAME = 'MikeRossDB';
+export const DB_VERSION = 1;
+
+export const STORES = Object.freeze({
+  ITEMS: 'items',
+  SYNC_QUEUE: 'sync_queue'
+});
+
+/**
+ * Default `chrome.storage.local` settings contract (Section 4.2).
+ */
+export const DEFAULT_SETTINGS = Object.freeze({
+  default_priority: 'medium',
+  default_tags: [],
+  auto_badge: true,
+  byok_enabled: false,
+  byok_endpoint: '',
+  byok_model: '',
+  byok_api_key: ''
+});
+
+const VALID_CAPTURE_TYPES = new Set(['page_scan', 'screenshot', 'voice', 'text']);
+const VALID_ITEM_TYPES = new Set(['task', 'event', 'unknown']);
+const VALID_PRIORITIES = new Set(['low', 'medium', 'high']);
+const VALID_STATUSES = new Set(['open', 'done', 'archived']);
+
+/** Cached connection promise for the current execution context. */
+let dbPromise = null;
+
+/**
+ * Opens (and initializes on first run) `MikeRossDB` v1.
+ * Creates both `items` and `sync_queue` stores upfront so later phases never
+ * encounter missing object stores on existing unpacked installations.
+ *
+ * @returns {Promise<IDBDatabase>}
+ */
+export function openDB() {
+  if (dbPromise) {
+    return dbPromise;
+  }
+
+  dbPromise = new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+
+    request.onupgradeneeded = (event) => {
+      const db = event.target.result;
+
+      // Section 4.1 — Object Store: `items`
+      if (!db.objectStoreNames.contains(STORES.ITEMS)) {
+        const itemsStore = db.createObjectStore(STORES.ITEMS, { keyPath: 'id' });
+        itemsStore.createIndex('by_domain', 'source_domain', { unique: false });
+        itemsStore.createIndex('by_url', 'source_url', { unique: false });
+        itemsStore.createIndex('by_due_date', 'due_date', { unique: false });
+        itemsStore.createIndex('by_status', 'status', { unique: false });
+      }
+
+      // Section 4.1 — Object Store: `sync_queue` (used starting Phase 5)
+      if (!db.objectStoreNames.contains(STORES.SYNC_QUEUE)) {
+        const syncStore = db.createObjectStore(STORES.SYNC_QUEUE, { keyPath: 'id' });
+        syncStore.createIndex('by_status', 'status', { unique: false });
+        syncStore.createIndex('by_next_retry', 'next_retry_at', { unique: false });
+      }
+    };
+
+    request.onsuccess = () => {
+      const db = request.result;
+
+      // Release handle cleanly if another context triggers a schema version upgrade.
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+
+      // Reset cached promise if the browser closes an idle connection.
+      db.onclose = () => {
+        dbPromise = null;
+      };
+
+      resolve(db);
+    };
+
+    request.onerror = () => {
+      dbPromise = null;
+      reject(request.error || new Error('Failed to open MikeRossDB.'));
+    };
+
+    request.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('MikeRossDB open blocked by another open extension context.'));
+    };
+  });
+
+  return dbPromise;
+}
+
+/**
+ * Normalizes and validates an item object against the Section 4.1 schema.
+ *
+ * @param { Partial<Record<string, any>> } input
+ * @param { Record<string, any> | null } existing
+ * @returns { Record<string, any> }
+ */
+export function normalizeItemRecord(input = {}, existing = null) {
+  const merged = existing ? { ...existing, ...input } : { ...input };
+
+  const rawTitle = typeof merged.title === 'string' ? merged.title.trim() : '';
+  if (!rawTitle) {
+    throw new Error('Item title is required.');
+  }
+  const title = rawTitle.slice(0, 60);
+
+  const captureType = VALID_CAPTURE_TYPES.has(merged.capture_type)
+    ? merged.capture_type
+    : 'text';
+
+  const itemType = VALID_ITEM_TYPES.has(merged.item_type)
+    ? merged.item_type
+    : 'task';
+
+  const priority = VALID_PRIORITIES.has(merged.priority)
+    ? merged.priority
+    : 'medium';
+
+  const status = VALID_STATUSES.has(merged.status)
+    ? merged.status
+    : 'open';
+
+  const rawDesc = typeof merged.description === 'string' ? merged.description.trim() : '';
+  const description = rawDesc ? rawDesc.slice(0, 200) : null;
+
+  const dueDate =
+    typeof merged.due_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(merged.due_date.trim())
+      ? merged.due_date.trim()
+      : null;
+
+  const dueTime =
+    typeof merged.due_time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(merged.due_time.trim())
+      ? merged.due_time.trim()
+      : null;
+
+  let durationMinutes = null;
+  if (typeof merged.duration_minutes === 'number' && Number.isFinite(merged.duration_minutes) && merged.duration_minutes > 0) {
+    durationMinutes = Math.round(merged.duration_minutes);
+  } else if (itemType === 'event') {
+    // Section 4.1: Default 60 minutes for events if unspecified.
+    durationMinutes = 60;
+  }
+
+  const tags = Array.isArray(merged.tags)
+    ? [...new Set(merged.tags.map((t) => String(t).trim()).filter(Boolean))]
+    : [];
+
+  const subtasks = Array.isArray(merged.subtasks)
+    ? merged.subtasks.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+
+  const sourceUrl = typeof merged.source_url === 'string' && merged.source_url.trim()
+    ? merged.source_url.trim().split('#')[0]
+    : null;
+
+  let sourceDomain = typeof merged.source_domain === 'string' && merged.source_domain.trim()
+    ? merged.source_domain.trim()
+    : null;
+
+  if (!sourceDomain && sourceUrl) {
+    try {
+      sourceDomain = new URL(sourceUrl).hostname;
+    } catch {
+      sourceDomain = null;
+    }
+  }
+
+  const rawQuote = typeof merged.source_quote === 'string' ? merged.source_quote.trim() : '';
+  const sourceQuote = rawQuote ? rawQuote.slice(0, 120) : null;
+
+  const deepLink =
+    typeof merged.deep_link === 'string' && merged.deep_link.trim()
+      ? merged.deep_link.trim()
+      : sourceUrl && sourceQuote
+        ? `${sourceUrl}#:~:text=${encodeURIComponent(sourceQuote)}`
+        : null;
+
+  const rawConfidence = typeof merged.confidence === 'number' && Number.isFinite(merged.confidence)
+    ? merged.confidence
+    : 1.0;
+  const confidence = Math.min(1, Math.max(0, Number(rawConfidence.toFixed(2))));
+
+  return {
+    id: existing?.id || (typeof merged.id === 'string' && merged.id ? merged.id : crypto.randomUUID()),
+    capture_type: captureType,
+    item_type: itemType,
+    title,
+    description,
+    priority,
+    due_date: dueDate,
+    due_time: dueTime,
+    duration_minutes: durationMinutes,
+    tags,
+    subtasks,
+    source_url: sourceUrl,
+    source_domain: sourceDomain,
+    source_quote: sourceQuote,
+    deep_link: deepLink,
+    confidence,
+    status,
+    synced_to_calendar: Boolean(merged.synced_to_calendar),
+    synced_to_todoist: Boolean(merged.synced_to_todoist),
+    calendar_event_id: typeof merged.calendar_event_id === 'string' && merged.calendar_event_id ? merged.calendar_event_id : null,
+    todoist_task_id: typeof merged.todoist_task_id === 'string' && merged.todoist_task_id ? merged.todoist_task_id : null,
+    created_at: existing?.created_at || (typeof merged.created_at === 'string' && merged.created_at ? merged.created_at : new Date().toISOString())
+  };
+}
+
+/**
+ * Sorts items for display:
+ * 1. Open items before completed/archived items.
+ * 2. Dated items ascending by `due_date` + `due_time` (undated after dated).
+ * 3. Newest `created_at` first as tie-breaker.
+ *
+ * @param {Array<Record<string, any>>} items
+ * @returns {Array<Record<string, any>>}
+ */
+export function sortItems(items) {
+  return [...items].sort((a, b) => {
+    const aOpen = a.status === 'open' ? 0 : 1;
+    const bOpen = b.status === 'open' ? 0 : 1;
+    if (aOpen !== bOpen) {
+      return aOpen - bOpen;
+    }
+
+    if (a.due_date && b.due_date) {
+      const aKey = `${a.due_date}T${a.due_time || '23:59'}`;
+      const bKey = `${b.due_date}T${b.due_time || '23:59'}`;
+      if (aKey !== bKey) {
+        return aKey.localeCompare(bKey);
+      }
+    } else if (a.due_date && !b.due_date) {
+      return -1;
+    } else if (!a.due_date && b.due_date) {
+      return 1;
+    }
+
+    return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+  });
+}
+
+/**
+ * Inserts a new item into `MikeRossDB.items`.
+ *
+ * @param {Partial<Record<string, any>>} draft
+ * @returns {Promise<Record<string, any>>}
+ */
+export async function addItem(draft) {
+  const record = normalizeItemRecord(draft, null);
+  const db = await openDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.ITEMS, 'readwrite');
+    const store = tx.objectStore(STORES.ITEMS);
+    store.add(record);
+
+    tx.oncomplete = () => resolve(record);
+    tx.onerror = () => reject(tx.error || new Error('Failed to add item to IndexedDB.'));
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB add transaction aborted.'));
+  });
+}
+
+/**
+ * Fetches a single item by UUID `id`.
+ *
+ * @param {string} id
+ * @returns {Promise<Record<string, any> | null>}
+ */
+export async function getItem(id) {
+  if (!id || typeof id !== 'string') {
+    return null;
+  }
+  const db = await openDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.ITEMS, 'readonly');
+    const request = tx.objectStore(STORES.ITEMS).get(id);
+
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error || new Error('Failed to read item from IndexedDB.'));
+  });
+}
+
+/**
+ * Retrieves items from `MikeRossDB.items`.
+ * Never passes `null` into `IDBKeyRange.only()` (nullable keys are omitted from indexes).
+ *
+ * @param {{ status?: 'open' | 'done' | 'archived' }} [filter]
+ * @returns {Promise<Array<Record<string, any>>>}
+ */
+export async function getAllItems(filter = {}) {
+  const db = await openDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.ITEMS, 'readonly');
+    const store = tx.objectStore(STORES.ITEMS);
+
+    let request;
+    if (typeof filter.status === 'string' && VALID_STATUSES.has(filter.status)) {
+      const index = store.index('by_status');
+      request = index.getAll(IDBKeyRange.only(filter.status));
+    } else {
+      request = store.getAll();
+    }
+
+    request.onsuccess = () => resolve(sortItems(request.result || []));
+    request.onerror = () => reject(request.error || new Error('Failed to query items from IndexedDB.'));
+  });
+}
+
+/**
+ * Updates fields on an existing item inside a single atomic `readwrite` transaction.
+ *
+ * @param {string} id
+ * @param {Partial<Record<string, any>>} updates
+ * @returns {Promise<Record<string, any>>}
+ */
+export async function updateItem(id, updates) {
+  if (!id || typeof id !== 'string') {
+    throw new Error('Valid item id is required for updateItem.');
+  }
+  const db = await openDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.ITEMS, 'readwrite');
+    const store = tx.objectStore(STORES.ITEMS);
+    const getReq = store.get(id);
+    let updatedRecord = null;
+
+    getReq.onsuccess = () => {
+      const existing = getReq.result;
+      if (!existing) {
+        tx.abort();
+        reject(new Error(`Item not found: ${id}`));
+        return;
+      }
+
+      try {
+        updatedRecord = normalizeItemRecord(updates, existing);
+        store.put(updatedRecord);
+      } catch (validationErr) {
+        tx.abort();
+        reject(validationErr);
+      }
+    };
+
+    getReq.onerror = () => reject(getReq.error || new Error('Failed to load item for update.'));
+    tx.oncomplete = () => {
+      if (updatedRecord) {
+        resolve(updatedRecord);
+      }
+    };
+    tx.onerror = () => reject(tx.error || new Error('Failed to update item in IndexedDB.'));
+  });
+}
+
+/**
+ * Permanently deletes an item from `MikeRossDB.items`.
+ *
+ * @param {string} id
+ * @returns {Promise<void>}
+ */
+export async function deleteItem(id) {
+  if (!id || typeof id !== 'string') {
+    throw new Error('Valid item id is required for deleteItem.');
+  }
+  const db = await openDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.ITEMS, 'readwrite');
+    tx.objectStore(STORES.ITEMS).delete(id);
+
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Failed to delete item from IndexedDB.'));
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB delete transaction aborted.'));
+  });
+}
+
+/**
+ * Reads user settings from `chrome.storage.local`, merged with `DEFAULT_SETTINGS`.
+ *
+ * @returns {Promise<typeof DEFAULT_SETTINGS>}
+ */
+export async function getSettings() {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+    return { ...DEFAULT_SETTINGS };
+  }
+  const stored = await chrome.storage.local.get('settings');
+  const existing = stored?.settings && typeof stored.settings === 'object' ? stored.settings : {};
+  return { ...DEFAULT_SETTINGS, ...existing };
+}
+
+/**
+ * Updates user settings in `chrome.storage.local` without clobbering unspecified keys.
+ *
+ * @param {Partial<typeof DEFAULT_SETTINGS>} updates
+ * @returns {Promise<typeof DEFAULT_SETTINGS>}
+ */
+export async function saveSettings(updates = {}) {
+  const current = await getSettings();
+  const merged = { ...DEFAULT_SETTINGS, ...current, ...updates };
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    await chrome.storage.local.set({ settings: merged });
+  }
+  return merged;
+}
