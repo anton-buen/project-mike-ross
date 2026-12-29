@@ -1,7 +1,7 @@
 /**
  * Project Mike Ross — Tailored Minimalist "Suit & Tie" Design System (Section 7)
  * Latest-iOS-inspired grouped surfaces, 16px squircle cards, capsule navigation,
- * 20px circular completion checks, and #111315 / #1E3A5F Suit & Tie palette.
+ * 20px circular completion checks, Conflict Radar chips, and #111315 / #1E3A5F palette.
  */
 
 :root {
@@ -138,7 +138,7 @@ body {
 .settings-sheet {
   padding: 10px 14px 4px;
   background-color: var(--bg-grouped);
-  max-height: 290px;
+  max-height: 310px;
   overflow-y: auto;
 }
 
@@ -230,6 +230,20 @@ body {
 
 .ios-switch:checked::after {
   transform: translateX(15px);
+}
+
+.ios-switch-sm {
+  width: 32px;
+  height: 19px;
+}
+
+.ios-switch-sm::after {
+  width: 15px;
+  height: 15px;
+}
+
+.ios-switch-sm:checked::after {
+  transform: translateX(13px);
 }
 
 .byok-fields {
@@ -479,14 +493,16 @@ body {
   padding-top: 2px;
 }
 
-/* Clip Mode Pills */
-.mode-strip {
+/* Clip Mode & Recall Filter Pills */
+.mode-strip,
+.filter-strip {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-.mode-pill {
+.mode-pill,
+.filter-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -503,7 +519,13 @@ body {
   transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
 }
 
-.mode-pill.is-active {
+.filter-pill:hover {
+  color: var(--text-charcoal);
+  background-color: rgba(17, 19, 21, 0.04);
+}
+
+.mode-pill.is-active,
+.filter-pill.is-active {
   background-color: var(--bg-surface);
   border-color: var(--border-hairline);
   box-shadow: 0 1px 3px rgba(17, 19, 21, 0.05);
@@ -600,6 +622,27 @@ body {
 .chip-tag {
   background-color: var(--bg-grouped);
   color: var(--text-secondary);
+}
+
+/* Non-Blocking Live Conflict Banner in Clip */
+.conflict-banner {
+  padding: 7px 10px;
+  border-radius: var(--radius-control);
+  font-size: 11.5px;
+  font-weight: 500;
+  background-color: var(--bg-grouped);
+  color: var(--text-secondary);
+}
+
+.conflict-banner.is-conflict {
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger);
+  font-weight: 600;
+}
+
+.conflict-banner.is-warn {
+  background-color: var(--status-warn-bg);
+  color: var(--status-warn);
 }
 
 /* Capture Bottom Bar */
@@ -827,6 +870,19 @@ body {
   font-size: 12px;
 }
 
+.link-page-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+  cursor: pointer;
+}
+
+.link-page-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .form-feedback {
   margin: 0;
   padding: 7px 10px;
@@ -879,13 +935,6 @@ body {
   border-color: rgba(30, 58, 95, 0.35);
 }
 
-.subtle-hint-banner {
-  margin: 0;
-  padding: 0 4px;
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
 /* Briefing Stats Card */
 .stats-card {
   display: flex;
@@ -914,12 +963,17 @@ body {
   color: var(--text-charcoal);
 }
 
+.stat-item.has-conflicts .stat-number,
+.stat-item.has-conflicts .stat-caption {
+  color: var(--status-danger);
+}
+
 .stat-caption {
   font-size: 11px;
   color: var(--text-muted);
 }
 
-/* Lists & Headers */
+/* Lists & Grouped Section Headers */
 .list-section {
   display: flex;
   flex-direction: column;
@@ -946,11 +1000,62 @@ body {
   color: var(--text-muted);
 }
 
-.group-label {
-  margin: 4px 0 2px;
+.group-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 4px 0 1px;
   padding: 0 4px;
+}
+
+.group-label {
+  margin: 0;
   font-size: 11.5px;
   font-weight: 600;
+  color: var(--text-muted);
+}
+
+.group-label-navy {
+  color: var(--accent-navy);
+}
+
+.group-label-danger {
+  color: var(--status-danger);
+}
+
+.group-count {
+  font-size: 11px;
+  color: var(--text-placeholder);
+}
+
+.group-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin: 6px 0 1px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.group-toggle-btn:hover {
+  background-color: rgba(17, 19, 21, 0.04);
+  color: var(--text-charcoal);
+}
+
+.context-calm-note {
+  padding: 10px 12px;
+  background-color: rgba(255, 255, 255, 0.75);
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
+  font-size: 12px;
   color: var(--text-muted);
 }
 
@@ -986,6 +1091,10 @@ body {
 
 .item-card:hover {
   border-color: var(--border-strong);
+}
+
+.item-card.has-conflict {
+  border-color: rgba(122, 31, 43, 0.28);
 }
 
 .item-card.is-done,
@@ -1107,12 +1216,8 @@ body {
   font-weight: 600;
 }
 
-.meta-chip-overdue {
-  background-color: var(--status-danger-bg);
-  color: var(--status-danger);
-  font-weight: 600;
-}
-
+.meta-chip-overdue,
+.meta-chip-conflict,
 .meta-chip-high {
   background-color: var(--status-danger-bg);
   color: var(--status-danger);

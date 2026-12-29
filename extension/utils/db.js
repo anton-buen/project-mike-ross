@@ -1,10 +1,11 @@
 /**
- * Project Mike Ross — Local Storage & IndexedDB Layer (Section 4)
+ * Project Mike Ross — Local Storage & IndexedDB Layer (Section 4 & Section 6.2)
  *
  * Manages:
  * 1. IndexedDB database `MikeRossDB` (Version 1) with `items` and `sync_queue` object stores.
  * 2. User preferences in `chrome.storage.local` (`settings` key).
- * 3. Canonical URL, domain normalization, and hash-aware WICG Text-Fragment deep links.
+ * 3. Canonical URL/SPA-route matching, domain normalization, and WICG Text-Fragment deep links.
+ * 4. Indexed queries (`by_domain`, `by_due_date`, `by_status`) for Recall, Badge Radar, and Conflict Radar.
  *
  * Safe to import from both `popup.js` and the MV3 `background.js` service worker.
  */
@@ -41,7 +42,7 @@ let dbPromise = null;
 
 /**
  * Normalizes a hostname or URL into a clean lowercase domain without leading `www.`
- * so `MikeRossDB`'s `by_domain` index matches consistently in Phase 3.
+ * so `MikeRossDB`'s `by_domain` index matches consistently.
  *
  * @param {string | null | undefined} domainOrUrl
  * @returns {string | null}
@@ -87,6 +88,56 @@ export function stripTextDirective(rawUrl) {
     const rawFragment = trimmed.slice(hashIndex + 1);
     const cleanFragment = rawFragment.split(':~:')[0];
     return cleanFragment ? `${baseWithoutHash}#${cleanFragment}` : baseWithoutHash;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Safeguard #1: Computes a canonical page-matching key for `"On This Page"` & Badge Radar:
+ * - Lowercases scheme + normalized hostname (strips leading `www.`).
+ * - Normalizes trailing slashes on pathname (`"/syllabus/"` -> `"/syllabus"`).
+ * - Strips WICG `:~:text=...` directives AND plain `#section` anchor hashes so opening a
+ *   page via `"View on page ↗"` or jumping to an in-page heading still matches `"On This Page"`.
+ * - Preserves SPA route hashes containing `'/'` (e.g., Gmail `#inbox/<id>` or `#/board/12`).
+ *
+ * @param {string | null | undefined} rawUrl
+ * @returns {string | null}
+ */
+export function normalizePageMatchKey(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return null;
+  }
+  const trimmed = rawUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+
+    const host = normalizeDomain(parsed.hostname);
+    if (!host) {
+      return null;
+    }
+    const port = parsed.port ? `:${parsed.port}` : '';
+    const pathname =
+      parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, '') : '/';
+
+    let spaRouteHash = '';
+    const hashIndex = trimmed.indexOf('#');
+    if (hashIndex !== -1) {
+      const rawFragment = trimmed.slice(hashIndex + 1);
+      const withoutDirective = rawFragment.split(':~:')[0].trim();
+      if (withoutDirective.includes('/')) {
+        const cleanRoute =
+          withoutDirective.length > 1
+            ? withoutDirective.replace(/\/+$/, '')
+            : withoutDirective;
+        spaRouteHash = `#${cleanRoute}`;
+      }
+    }
+
+    return `${parsed.protocol.toLowerCase()}//${host}${port}${pathname}${parsed.search}${spaRouteHash}`;
   } catch {
     return null;
   }
@@ -359,7 +410,6 @@ export async function addItem(draft) {
 
 /**
  * Atomically inserts multiple items into `MikeRossDB.items` in one transaction.
- * Used by Batch Scan Page's `"Save Selected"` action.
  *
  * @param {Array<Partial<Record<string, any>>>} drafts
  * @returns {Promise<Array<Record<string, any>>>}
@@ -430,6 +480,155 @@ export async function getAllItems(filter = {}) {
 
     request.onsuccess = () => resolve(sortItems(request.result || []));
     request.onerror = () => reject(request.error || new Error('Failed to query items from IndexedDB.'));
+  });
+}
+
+/**
+ * Queries `MikeRossDB.items` via the `by_due_date` index for open items on `dueDate`.
+ * Used by Conflict Radar (`utils/conflict_radar.js`).
+ *
+ * @param {string} dueDate `YYYY-MM-DD`
+ * @returns {Promise<Array<Record<string, any>>>}
+ */
+export async function getOpenItemsByDueDate(dueDate) {
+  if (typeof dueDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate.trim())) {
+    return [];
+  }
+  const cleanDate = dueDate.trim();
+  const db = await openDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.ITEMS, 'readonly');
+    const index = tx.objectStore(STORES.ITEMS).index('by_due_date');
+    const request = index.getAll(IDBKeyRange.only(cleanDate));
+
+    request.onsuccess = () => {
+      const openOnly = (request.result || []).filter((item) => item.status === 'open');
+      resolve(sortItems(openOnly));
+    };
+    request.onerror = () => reject(request.error || new Error('Failed to query by_due_date index.'));
+  });
+}
+
+/**
+ * Partitions an array of items into `"On This Page"` vs `"Also on {domain}"` for a given tab URL,
+ * deduplicating strictly by `item.id`.
+ *
+ * @param {Array<Record<string, any>>} candidateItems
+ * @param {string | null | undefined} tabUrl
+ * @returns {{
+ *   domain: string | null,
+ *   pageKey: string | null,
+ *   pageItems: Array<Record<string, any>>,
+ *   siteItems: Array<Record<string, any>>,
+ *   badgeCount: number
+ * }}
+ */
+export function partitionItemsForUrlContext(candidateItems, tabUrl) {
+  const domain = normalizeDomain(tabUrl);
+  const pageKey = normalizePageMatchKey(tabUrl);
+  if (!domain || !pageKey || !Array.isArray(candidateItems)) {
+    return {
+      domain: null,
+      pageKey: null,
+      pageItems: [],
+      siteItems: [],
+      badgeCount: 0
+    };
+  }
+
+  const seenIds = new Set();
+  const pageItems = [];
+  const siteItems = [];
+
+  for (const item of sortItems(candidateItems)) {
+    if (!item || item.status !== 'open' || seenIds.has(item.id)) {
+      continue;
+    }
+
+    const itemDomain = normalizeDomain(item.source_domain) || normalizeDomain(item.source_url);
+    if (itemDomain !== domain) {
+      continue;
+    }
+
+    seenIds.add(item.id);
+    const itemPageKey = normalizePageMatchKey(item.source_url);
+    if (itemPageKey && itemPageKey === pageKey) {
+      pageItems.push(item);
+    } else {
+      siteItems.push(item);
+    }
+  }
+
+  // Prioritize exact-page count when present; fall back to domain count on site root/other pages.
+  const badgeCount = pageItems.length > 0 ? pageItems.length : siteItems.length;
+
+  return {
+    domain,
+    pageKey,
+    pageItems,
+    siteItems,
+    badgeCount
+  };
+}
+
+/**
+ * Safeguard #1: Queries `MikeRossDB` via `by_domain` (with legacy `www.` + empty-domain fallback)
+ * and partitions open commitments into `"On This Page"` (`pageItems`) vs `"Also on {domain}"` (`siteItems`).
+ *
+ * @param {string | null | undefined} tabUrl
+ * @returns {Promise<ReturnType<typeof partitionItemsForUrlContext>>}
+ */
+export async function getOpenItemsForContext(tabUrl) {
+  const domain = normalizeDomain(tabUrl);
+  const pageKey = normalizePageMatchKey(tabUrl);
+  if (!domain || !pageKey) {
+    return {
+      domain: null,
+      pageKey: null,
+      pageItems: [],
+      siteItems: [],
+      badgeCount: 0
+    };
+  }
+
+  const db = await openDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.ITEMS, 'readonly');
+    const store = tx.objectStore(STORES.ITEMS);
+    const domainIndex = store.index('by_domain');
+
+    const exactDomainReq = domainIndex.getAll(IDBKeyRange.only(domain));
+    const wwwDomainReq = domainIndex.getAll(IDBKeyRange.only(`www.${domain}`));
+
+    let domainMatches = [];
+    let fallbackOpenMatches = [];
+
+    exactDomainReq.onsuccess = () => {
+      domainMatches.push(...(exactDomainReq.result || []));
+    };
+
+    wwwDomainReq.onsuccess = () => {
+      domainMatches.push(...(wwwDomainReq.result || []));
+
+      // Fallback if any legacy open item was saved with source_url but empty source_domain
+      if (domainMatches.length === 0) {
+        const openReq = store.index('by_status').getAll(IDBKeyRange.only('open'));
+        openReq.onsuccess = () => {
+          fallbackOpenMatches = openReq.result || [];
+        };
+      }
+    };
+
+    tx.oncomplete = () => {
+      const combined = domainMatches.length > 0 ? domainMatches : fallbackOpenMatches;
+      resolve(partitionItemsForUrlContext(combined, tabUrl));
+    };
+
+    tx.onerror = () => {
+      reject(tx.error || new Error('Failed to query contextual items from IndexedDB.'));
+    };
   });
 }
 

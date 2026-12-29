@@ -58,6 +58,16 @@
 
         <div class="settings-row">
           <div>
+            <div class="settings-title">Toolbar page badge</div>
+            <div class="settings-sub">Show open count when revisiting a site</div>
+          </div>
+          <input id="setting-auto-badge" type="checkbox" class="ios-switch" checked aria-label="Toolbar page badge">
+        </div>
+
+        <div class="settings-divider"></div>
+
+        <div class="settings-row">
+          <div>
             <div class="settings-title">Smart parsing</div>
             <div class="settings-sub">Active extraction engine</div>
           </div>
@@ -148,7 +158,8 @@
           Clip
         </button>
         <button class="capsule-tab" role="tab" type="button" data-tab="recall" aria-selected="false" aria-controls="panel-recall">
-          Recall
+          <span>Recall</span>
+          <span id="recall-count" class="tab-badge" hidden>0</span>
         </button>
         <button class="capsule-tab" role="tab" type="button" data-tab="briefing" aria-selected="false" aria-controls="panel-briefing">
           <span>Briefing</span>
@@ -239,7 +250,7 @@
         </div>
       </section>
 
-      <!-- TAB 2: CLIP (Progressive Disclosure Quick Capture + Up Next) -->
+      <!-- TAB 2: CLIP (Progressive Disclosure Quick Capture + Live Conflict Radar + Up Next) -->
       <section id="panel-clip" class="tab-panel" role="tabpanel" data-panel="clip">
         <!-- Subtle Capture Mode Selector -->
         <div class="mode-strip" role="group" aria-label="Capture mode">
@@ -265,6 +276,9 @@
 
           <!-- Live Instant Parsed Preview Chips -->
           <div id="preview-chips" class="preview-chips" hidden aria-live="polite"></div>
+
+          <!-- Non-Blocking Live Conflict Radar Notice -->
+          <div id="clip-conflict-banner" class="conflict-banner" role="status" aria-live="polite" hidden></div>
 
           <!-- Primary Capture Bar: Disclosure Toggle + Smart Fill + Save Pill -->
           <div class="capture-bar">
@@ -370,6 +384,11 @@
                 placeholder="Optional context or #tags"
               >
             </div>
+
+            <label id="clip-link-page-row" class="link-page-row" hidden>
+              <input id="field-link-page" type="checkbox" class="ios-switch ios-switch-sm">
+              <span id="field-link-page-label" class="link-page-label">Link to current page</span>
+            </label>
           </div>
 
           <p id="form-feedback" class="form-feedback" role="status" aria-live="polite" hidden></p>
@@ -385,7 +404,7 @@
         </div>
       </section>
 
-      <!-- TAB 3: RECALL -->
+      <!-- TAB 3: RECALL (Angle B — Contextual "On This Page" / Domain Resurface + Search) -->
       <section id="panel-recall" class="tab-panel" role="tabpanel" data-panel="recall" hidden>
         <div class="search-box">
           <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -396,18 +415,21 @@
             id="recall-search-input"
             type="search"
             class="search-input"
-            placeholder="Search tasks, notes, or #tags"
+            placeholder="Search tasks, notes, sites, or #tags"
           >
         </div>
 
-        <p class="subtle-hint-banner">
-          When you revisit a page with open tasks, Mike Ross will quietly surface them here.
-        </p>
+        <div id="recall-filter-strip" class="filter-strip" role="group" aria-label="Filter memory">
+          <button type="button" class="filter-pill is-active" data-recall-filter="all">All</button>
+          <button type="button" class="filter-pill" data-recall-filter="open">Open</button>
+          <button type="button" class="filter-pill" data-recall-filter="event">Events</button>
+          <button type="button" class="filter-pill" data-recall-filter="high">High priority</button>
+        </div>
 
         <div id="recall-items-list" class="items-list"></div>
       </section>
 
-      <!-- TAB 4: BRIEFING -->
+      <!-- TAB 4: BRIEFING (Grouped Agenda + Conflict Summary) -->
       <section id="panel-briefing" class="tab-panel" role="tabpanel" data-panel="briefing" hidden>
         <div class="squircle-card stats-card">
           <div class="stat-item">
@@ -420,9 +442,9 @@
             <span class="stat-caption">Today</span>
           </div>
           <div class="stat-divider"></div>
-          <div class="stat-item">
-            <span id="stat-done" class="stat-number">0</span>
-            <span class="stat-caption">Done</span>
+          <div id="stat-conflicts-cell" class="stat-item">
+            <span id="stat-conflicts" class="stat-number">0</span>
+            <span class="stat-caption">Conflicts</span>
           </div>
         </div>
 

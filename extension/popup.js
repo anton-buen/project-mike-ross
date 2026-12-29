@@ -1,14 +1,11 @@
 /**
- * Project Mike Ross — Tailored Minimalist Popup Controller (Phase 2)
+ * Project Mike Ross — Tailored Minimalist Popup Controller (Phase 3)
  *
  * Implements:
- * - Angle A Batch `Scan Page` (selection-first extraction, 3-Tier AI Router,
- *   inline progressive-disclosure editing, `#:~:text=` deep links, `Save Selected`)
- * - Ephemeral `chrome.storage.session` persistence so closing the popup preserves
- *   unreviewed batch drafts or offers 1-tap scan resume
- * - Clip instant preview chips + on-demand `Smart fill` via 3-Tier AI Router
- * - Gesture-safe BYOK runtime permission flow (`chrome.permissions.request` with
- *   zero prior `await` and immediate synchronous `chrome.storage.local.set`)
+ * - Angle A: Batch `Scan Page` + 3-Tier AI Router + session draft persistence
+ * - Angle B: Contextual `Recall` ("On This Page" & "Also on {domain}" + search/filters),
+ *   live non-blocking `Conflict Radar` across Clip, Scan Page, and Briefing,
+ *   single-card Briefing agenda sections, and instant cross-context Toolbar Badge sync
  */
 
 import {
@@ -18,6 +15,13 @@ import {
   routeSingleCapture
 } from './utils/ai_router.js';
 import {
+  analyzeOpenSetConflicts,
+  evaluateCandidateConflicts,
+  formatClock12h,
+  getLocalWallClock,
+  isItemOverdueLocal
+} from './utils/conflict_radar.js';
+import {
   addItem,
   addItemsBatch,
   buildTextFragmentUrl,
@@ -26,12 +30,14 @@ import {
   getAllItems,
   getSettings,
   normalizeDomain,
+  normalizePageMatchKey,
+  partitionItemsForUrlContext,
   saveSettings,
+  stripTextDirective,
   updateItem
 } from './utils/db.js';
 import {
   extractTags,
-  formatLocalDate,
   parseTextDeterministically
 } from './utils/deterministic_parser.js';
 
@@ -49,7 +55,7 @@ const state = {
   draftTags: [],
   draftSourceQuote: null,
 
-  // Scan Page state
+  // Active browser tab context (shared by Scan Page, Clip link-to-page, and Recall)
   tabInfo: {
     tabId: null,
     url: null,
@@ -58,22 +64,28 @@ const state = {
     hasSelection: false,
     selectionPreview: ''
   },
+
+  // Scan Page state
   isScanning: false,
   scanDrafts: [],
   scanTierLabel: '',
   scanSourceDomain: null,
   interruptedPayload: null,
 
-  recallQuery: ''
+  // Recall & Briefing state
+  recallQuery: '',
+  recallFilter: 'all',
+  briefingCompletedOpen: true
 };
 
-/** Active AbortController for cancelling an in-flight Scan Page or Smart Fill request. */
+/** Active AbortController for cancelling an in-flight Scan Page request. */
 let activeScanAbort = null;
 
 const dom = {
   settingsToggle: document.getElementById('settings-toggle'),
   settingsPanel: document.getElementById('settings-panel'),
   settingDefaultPriority: document.getElementById('setting-default-priority'),
+  settingAutoBadge: document.getElementById('setting-auto-badge'),
   aiStatusBadge: document.getElementById('ai-status-badge'),
   settingForceOffline: document.getElementById('setting-force-offline'),
   settingByokEnabled: document.getElementById('setting-byok-enabled'),
@@ -89,6 +101,7 @@ const dom = {
   tabButtons: Array.from(document.querySelectorAll('.capsule-tab[data-tab]')),
   tabPanels: Array.from(document.querySelectorAll('.tab-panel[data-panel]')),
   scanDraftBadge: document.getElementById('scan-draft-badge'),
+  recallCount: document.getElementById('recall-count'),
   briefingCount: document.getElementById('briefing-count'),
 
   // Scan Page elements
@@ -120,6 +133,7 @@ const dom = {
   itemForm: document.getElementById('item-form'),
   quickCaptureInput: document.getElementById('quick-capture-input'),
   previewChips: document.getElementById('preview-chips'),
+  clipConflictBanner: document.getElementById('clip-conflict-banner'),
   toggleDetailsBtn: document.getElementById('toggle-details-btn'),
   toggleDetailsLabel: document.getElementById('toggle-details-label'),
   smartFillBtn: document.getElementById('smart-fill-btn'),
@@ -132,38 +146,41 @@ const dom = {
   fieldDueTime: document.getElementById('field-due-time'),
   fieldSubtasks: document.getElementById('field-subtasks'),
   fieldNotes: document.getElementById('field-notes'),
+  clipLinkPageRow: document.getElementById('clip-link-page-row'),
+  fieldLinkPage: document.getElementById('field-link-page'),
+  fieldLinkPageLabel: document.getElementById('field-link-page-label'),
   formFeedback: document.getElementById('form-feedback'),
   clipSavedSummary: document.getElementById('clip-saved-summary'),
   clipItemsList: document.getElementById('clip-items-list'),
 
   // Recall & Briefing elements
   recallSearchInput: document.getElementById('recall-search-input'),
+  recallFilterStrip: document.getElementById('recall-filter-strip'),
+  recallFilterButtons: Array.from(document.querySelectorAll('.filter-pill[data-recall-filter]')),
   recallItemsList: document.getElementById('recall-items-list'),
   statOpen: document.getElementById('stat-open'),
   statToday: document.getElementById('stat-today'),
-  statDone: document.getElementById('stat-done'),
+  statConflictsCell: document.getElementById('stat-conflicts-cell'),
+  statConflicts: document.getElementById('stat-conflicts'),
   briefingItemsList: document.getElementById('briefing-items-list')
 };
 
 /* ==========================================================================
-   DATE, NOTES & SUBTASK FORMATTING HELPERS
+   CROSS-CONTEXT BADGE SYNC & HELPERS
    ========================================================================== */
 
 /**
- * Formats a 24-hour `"HH:MM"` string into natural 12-hour clock text (`"5:00 PM"`).
- *
- * @param {string | null} time24
- * @returns {string | null}
+ * Notifies `background.js` to re-evaluate toolbar badges immediately after any
+ * IndexedDB item mutation or `auto_badge` preference change.
  */
-function formatTime12h(time24) {
-  if (!time24 || !/^([01]\d|2[0-3]):([0-5]\d)$/.test(time24)) {
-    return null;
+function notifyBadgesChanged() {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      chrome.runtime.sendMessage({ type: 'REFRESH_BADGES' }).catch(() => {});
+    }
+  } catch {
+    // Ignore if service worker is restarting
   }
-  const [hourStr, minuteStr] = time24.split(':');
-  let hours = Number(hourStr);
-  const meridiem = hours >= 12 ? 'PM' : 'AM';
-  hours = hours % 12 || 12;
-  return `${hours}:${minuteStr} ${meridiem}`;
 }
 
 /**
@@ -182,14 +199,14 @@ function parseLocalISODate(isoDate) {
 
 /**
  * Formats a `"YYYY-MM-DD"` date + optional `"HH:MM"` time into human-centric copy
- * (`"Tomorrow · 5:00 PM"`, `"Today"`, `"Fri, Jan 2 · 9:30 AM"`).
+ * (`"Tomorrow · 5:00 PM"`, `"Today"`, `"Fri, Jan 2 · 9:30 AM"`), strictly in local time.
  *
  * @param {string | null} dueDate
  * @param {string | null} dueTime
  * @returns {{ label: string | null, isOverdue: boolean }}
  */
 function formatNaturalSchedule(dueDate, dueTime) {
-  const timeLabel = formatTime12h(dueTime);
+  const timeLabel = formatClock12h(dueTime);
   if (!dueDate && !timeLabel) {
     return { label: null, isOverdue: false };
   }
@@ -197,7 +214,7 @@ function formatNaturalSchedule(dueDate, dueTime) {
   const now = new Date();
   const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   let dateLabel = null;
-  let isOverdue = false;
+  const isOverdue = isItemOverdueLocal({ status: 'open', due_date: dueDate, due_time: dueTime }, now);
 
   if (dueDate) {
     const targetDate = parseLocalISODate(dueDate);
@@ -206,16 +223,10 @@ function formatNaturalSchedule(dueDate, dueTime) {
 
       if (dayDiff === 0) {
         dateLabel = 'Today';
-        if (dueTime) {
-          const [h, m] = dueTime.split(':').map(Number);
-          const dueDateTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m);
-          isOverdue = dueDateTime < now;
-        }
       } else if (dayDiff === 1) {
         dateLabel = 'Tomorrow';
       } else if (dayDiff === -1) {
         dateLabel = 'Yesterday';
-        isOverdue = true;
       } else if (dayDiff > 1 && dayDiff <= 6) {
         dateLabel = new Intl.DateTimeFormat('en-US', {
           weekday: 'short',
@@ -230,7 +241,6 @@ function formatNaturalSchedule(dueDate, dueTime) {
             ? { month: 'short', day: 'numeric' }
             : { month: 'short', day: 'numeric', year: 'numeric' }
         ).format(targetDate);
-        isOverdue = dayDiff < 0;
       }
     }
   }
@@ -278,36 +288,6 @@ function parseSubtasksText(rawText) {
 }
 
 /**
- * Checks if a draft likely duplicates an already-saved open commitment in `MikeRossDB`.
- *
- * @param {Record<string, any>} draft
- * @returns {boolean}
- */
-function isAlreadySavedOpenItem(draft) {
-  const targetTitle = String(draft.title || '').trim().toLowerCase();
-  if (!targetTitle) {
-    return false;
-  }
-  return state.items.some((existing) => {
-    if (existing.status !== 'open') {
-      return false;
-    }
-    if (existing.title.trim().toLowerCase() !== targetTitle) {
-      return false;
-    }
-    if (!draft.due_date || !existing.due_date) {
-      return draft.due_date === existing.due_date;
-    }
-    const a = parseLocalISODate(draft.due_date);
-    const b = parseLocalISODate(existing.due_date);
-    if (!a || !b) {
-      return false;
-    }
-    return Math.abs(Math.round((a - b) / 86400000)) <= 7;
-  });
-}
-
-/**
  * Safely opens a verified `http:` / `https:` deep link in a new foreground tab so
  * Chrome always triggers native WICG Text-Fragment scroll and highlight.
  *
@@ -332,11 +312,6 @@ function openVerifiedDeepLink(deepLink) {
    EPHEMERAL SESSION STORAGE (`chrome.storage.session`)
    ========================================================================== */
 
-/**
- * Reads persisted scan session state from `chrome.storage.session`.
- *
- * @returns {Promise<Record<string, any> | null>}
- */
 async function readScanSession() {
   if (!chrome.storage?.session) {
     return null;
@@ -349,11 +324,6 @@ async function readScanSession() {
   }
 }
 
-/**
- * Writes scan session state (`scanning` or `review`) to `chrome.storage.session`.
- *
- * @param {Record<string, any> | null} payload
- */
 async function writeScanSession(payload) {
   if (!chrome.storage?.session) {
     return;
@@ -369,9 +339,6 @@ async function writeScanSession(payload) {
   }
 }
 
-/**
- * Persists current unreviewed batch drafts & user edits to `chrome.storage.session`.
- */
 function persistReviewDraftsToSession() {
   if (!state.scanDrafts.length) {
     writeScanSession(null);
@@ -406,9 +373,6 @@ function showByokFeedback(message, isError = false) {
   }
 }
 
-/**
- * Refreshes the Smart Parsing status badge and BYOK host-permission indicator.
- */
 async function refreshRouterAndPermissionUI() {
   const status = await getAIRouterStatus(state.settings);
   dom.aiStatusBadge.textContent = status.badgeLabel;
@@ -450,11 +414,6 @@ async function refreshRouterAndPermissionUI() {
   }
 }
 
-/**
- * Safeguard #2: Saves BYOK settings synchronously in the click tick AND requests
- * runtime host permission with ZERO prior `await` calls so Chrome neither drops
- * the user gesture nor loses settings when the permission dialog closes the popup.
- */
 function handleSaveBYOKClick() {
   const enabled = dom.settingByokEnabled.checked;
   const endpoint = dom.settingByokEndpoint.value.trim();
@@ -467,7 +426,6 @@ function handleSaveBYOKClick() {
     return;
   }
 
-  // 1. Write to chrome.storage.local synchronously in the same tick BEFORE permissions.request()
   const nextSettings = {
     ...DEFAULT_SETTINGS,
     ...(state.settings || {}),
@@ -479,7 +437,6 @@ function handleSaveBYOKClick() {
   state.settings = nextSettings;
   chrome.storage.local.set({ settings: nextSettings });
 
-  // 2. Request runtime host permission immediately in the same user-gesture tick (no prior await!)
   if (enabled && parsedEndpoint && chrome.permissions?.request) {
     chrome.permissions
       .request({ origins: [parsedEndpoint.originPattern] })
@@ -501,9 +458,6 @@ function handleSaveBYOKClick() {
   }
 }
 
-/**
- * Safeguard #2: 1-tap runtime permission grant button with zero prior `await`.
- */
 function handleGrantBYOKClick() {
   const endpoint = dom.settingByokEndpoint.value.trim() || state.settings?.byok_endpoint || '';
   const parsedEndpoint = parseBYOKEndpoint(endpoint);
@@ -527,15 +481,9 @@ function handleGrantBYOKClick() {
 }
 
 /* ==========================================================================
-   ACTIVE TAB INSPECTION & RESTRICTED-PAGE DETECTION
+   ACTIVE TAB CONTEXT & RESTRICTED-PAGE DETECTION
    ========================================================================== */
 
-/**
- * Determines whether a tab URL blocks Chrome extension content script injection.
- *
- * @param {string | undefined} rawUrl
- * @returns {{ restricted: boolean, reason: string }}
- */
 function classifyTabUrlRestriction(rawUrl) {
   if (!rawUrl) {
     return {
@@ -561,18 +509,11 @@ function classifyTabUrlRestriction(rawUrl) {
 
     if (
       parsed.hostname === 'chromewebstore.google.com' ||
-      parsed.hostname === 'chrome.google.com' && parsed.pathname.startsWith('/webstore')
+      (parsed.hostname === 'chrome.google.com' && parsed.pathname.startsWith('/webstore'))
     ) {
       return {
         restricted: true,
         reason: 'Chrome protects the Chrome Web Store from page scanning. Switch to any normal webpage or add a reminder in Clip.'
-      };
-    }
-
-    if (parsed.protocol === 'file:') {
-      return {
-        restricted: false,
-        reason: ''
       };
     }
 
@@ -583,7 +524,7 @@ function classifyTabUrlRestriction(rawUrl) {
       };
     }
 
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'file:') {
       return {
         restricted: true,
         reason: 'This tab type cannot be scanned directly. Add a reminder manually in Clip.'
@@ -599,13 +540,6 @@ function classifyTabUrlRestriction(rawUrl) {
   }
 }
 
-/**
- * Injects `content_script.js` on demand (idempotently) and sends a message to it.
- *
- * @param {number} tabId
- * @param {{ type: string }} message
- * @returns {Promise<Record<string, any>>}
- */
 async function queryActiveTabContentScript(tabId, message) {
   await chrome.scripting.executeScript({
     target: { tabId },
@@ -615,8 +549,37 @@ async function queryActiveTabContentScript(tabId, message) {
 }
 
 /**
- * Inspects the active tab to adapt the Scan Page hero UI (domain pill, highlighted
- * selection detection, or friendly restricted-page notice).
+ * Lightweight active-tab URL read (used on popup open for Recall & Clip page-linking
+ * without injecting `content_script.js` until Scan Page is opened).
+ */
+async function syncBasicActiveTabContext() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab || typeof tab.id !== 'number') {
+      return;
+    }
+    const check = classifyTabUrlRestriction(tab.url);
+    const domain = normalizeDomain(tab.url);
+    state.tabInfo = {
+      ...state.tabInfo,
+      tabId: tab.id,
+      url: tab.url || null,
+      domain,
+      restricted: check.restricted
+    };
+
+    const canLinkPage = Boolean(!check.restricted && normalizePageMatchKey(tab.url));
+    dom.clipLinkPageRow.hidden = !canLinkPage;
+    if (canLinkPage && domain) {
+      dom.fieldLinkPageLabel.textContent = `Link to this page (${domain})`;
+    }
+  } catch {
+    // Ignore tab query errors quietly
+  }
+}
+
+/**
+ * Full active-tab inspection when viewing `Scan Page` (also checks text selection).
  */
 async function inspectActiveTabForScanUI() {
   try {
@@ -650,7 +613,6 @@ async function inspectActiveTabForScanUI() {
       return;
     }
 
-    // Probe selection state quietly via content_script.js
     try {
       const preview = await queryActiveTabContentScript(tab.id, {
         type: 'GET_SELECTION_PREVIEW'
@@ -665,7 +627,6 @@ async function inspectActiveTabForScanUI() {
       };
       renderScanHeroState('');
     } catch {
-      // e.g., file:// URL without "Allow access to file URLs" enabled, or PDF viewer
       state.tabInfo = {
         tabId: tab.id,
         url: tab.url || null,
@@ -683,11 +644,6 @@ async function inspectActiveTabForScanUI() {
   }
 }
 
-/**
- * Updates the Scan Page hero card copy & buttons based on `state.tabInfo` and scan state.
- *
- * @param {string} [restrictionReason]
- */
 function renderScanHeroState(restrictionReason = '') {
   dom.scanResumeBanner.hidden = !state.interruptedPayload || state.isScanning;
   if (state.interruptedPayload?.domain) {
@@ -730,7 +686,7 @@ function renderScanHeroState(restrictionReason = '') {
 }
 
 /* ==========================================================================
-   SCAN PAGE EXECUTION & BATCH REVIEW UI
+   SCAN PAGE EXECUTION & BATCH REVIEW WITH LIVE CONFLICT RADAR
    ========================================================================== */
 
 let scanFeedbackTimer = null;
@@ -750,11 +706,21 @@ function showScanFeedback(message, isError = false) {
 }
 
 /**
- * Runs the 3-Tier AI Router on an extracted page payload, persisting pre-scan and
- * post-scan states in `chrome.storage.session`.
+ * Evaluates Conflict Radar for a single scanned draft against all saved open items
+ * in `MikeRossDB` PLUS other currently selected drafts in the batch.
  *
- * @param {Record<string, any>} extractedPayload
+ * @param {Record<string, any>} draft
+ * @returns {ReturnType<typeof evaluateCandidateConflicts>}
  */
+function evaluateBatchDraftConflicts(draft) {
+  const openSaved = state.items.filter((item) => item.status === 'open');
+  const selectedSiblings = state.scanDrafts
+    .filter((other) => other.selected && other.draft_id !== draft.draft_id)
+    .map((other) => ({ ...other, status: 'open' }));
+
+  return evaluateCandidateConflicts(draft, [...openSaved, ...selectedSiblings]);
+}
+
 async function executeBatchScanWithPayload(extractedPayload) {
   if (activeScanAbort) {
     activeScanAbort.abort();
@@ -774,7 +740,6 @@ async function executeBatchScanWithPayload(extractedPayload) {
   dom.scanDownloadFill.style.width = '0%';
   renderScanHeroState();
 
-  // Save pre-scan extracted context in chrome.storage.session so closing mid-scan allows 1-tap resume
   await writeScanSession({
     status: 'scanning',
     extractedPayload,
@@ -794,12 +759,12 @@ async function executeBatchScanWithPayload(extractedPayload) {
       }
     });
 
-    // Auto-uncheck items that match an already-saved open item so re-scans avoid duplicates
+    const openSaved = state.items.filter((item) => item.status === 'open');
     const preparedDrafts = result.items.map((draft) => {
-      const duplicate = isAlreadySavedOpenItem(draft);
+      const check = evaluateCandidateConflicts(draft, openSaved);
       return {
         ...draft,
-        selected: !duplicate,
+        selected: !check.hasDuplicate,
         editOpen: false
       };
     });
@@ -836,9 +801,6 @@ async function executeBatchScanWithPayload(extractedPayload) {
   }
 }
 
-/**
- * Click handler for `"Scan This Page"` / `"Scan Highlighted Text"`.
- */
 async function handleScanPageClick() {
   if (state.isScanning) {
     return;
@@ -883,14 +845,20 @@ async function handleScanPageClick() {
 }
 
 /**
- * Renders the summary chips & title inside a single Batch Review draft card
- * without touching its open inline edit form (preserving input focus while typing!).
+ * Renders the summary chips & Conflict Radar badges inside a Batch Review draft card
+ * without touching its open inline edit drawer (preserving cursor focus while typing).
  *
  * @param {HTMLElement} summaryContainer
  * @param {Record<string, any>} draft
  */
 function populateDraftSummaryDOM(summaryContainer, draft) {
   summaryContainer.replaceChildren();
+
+  const conflictReport = evaluateBatchDraftConflicts(draft);
+  const parentCard = summaryContainer.closest('.item-card');
+  if (parentCard) {
+    parentCard.classList.toggle('has-conflict', conflictReport.hasScheduleConflict && draft.selected);
+  }
 
   const titleEl = document.createElement('h3');
   titleEl.className = 'item-title';
@@ -961,12 +929,30 @@ function populateDraftSummaryDOM(summaryContainer, draft) {
     }
   }
 
-  if (isAlreadySavedOpenItem(draft)) {
+  // Live Conflict Radar chips on Batch Review cards
+  if (conflictReport.hasScheduleConflict && conflictReport.conflictWarning) {
+    const conflictChip = document.createElement('span');
+    conflictChip.className = 'meta-chip meta-chip-conflict';
+    conflictChip.textContent = conflictReport.conflictWarning;
+    metaRow.appendChild(conflictChip);
+  } else if (conflictReport.hasDuplicate) {
     const dupChip = document.createElement('span');
-    dupChip.className = 'meta-chip';
+    dupChip.className = 'meta-chip meta-chip-review';
     dupChip.textContent = 'Already saved';
     metaRow.appendChild(dupChip);
-  } else if (typeof draft.confidence === 'number' && draft.confidence < 0.5) {
+  } else if (conflictReport.hasSharedDeadline) {
+    const sharedChip = document.createElement('span');
+    sharedChip.className = 'meta-chip';
+    sharedChip.textContent = 'Same deadline time';
+    metaRow.appendChild(sharedChip);
+  } else if (conflictReport.densityNote) {
+    const densityChip = document.createElement('span');
+    densityChip.className = 'meta-chip';
+    densityChip.textContent = conflictReport.densityNote;
+    metaRow.appendChild(densityChip);
+  }
+
+  if (typeof draft.confidence === 'number' && draft.confidence < 0.5 && !conflictReport.hasDuplicate) {
     const hintChip = document.createElement('span');
     hintChip.className = 'meta-chip meta-chip-review';
     hintChip.textContent = 'Double-check details';
@@ -996,18 +982,24 @@ function populateDraftSummaryDOM(summaryContainer, draft) {
 }
 
 /**
- * Builds an inline progressive-disclosure editor for a single Batch Review draft card.
- *
- * @param {Record<string, any>} draft
- * @param {HTMLElement} summaryContainer
- * @returns {HTMLElement}
+ * Re-renders summary chips on all sibling draft cards so intra-batch conflicts
+ * update live when one draft's time, type, or selection checkbox changes.
  */
-function createDraftEditDrawer(draft, summaryContainer) {
+function refreshAllDraftSummariesInPlace() {
+  for (const draft of state.scanDrafts) {
+    const card = dom.scanDraftsList.querySelector(`.item-card[data-draft-id="${draft.draft_id}"]`);
+    const summaryContainer = card?.querySelector('.draft-summary-box');
+    if (summaryContainer instanceof HTMLElement) {
+      populateDraftSummaryDOM(summaryContainer, draft);
+    }
+  }
+}
+
+function createDraftEditDrawer(draft) {
   const drawer = document.createElement('div');
   drawer.className = 'draft-edit-drawer';
   drawer.hidden = !draft.editOpen;
 
-  // Title
   const titleGroup = document.createElement('div');
   titleGroup.className = 'field-group';
   const titleLabel = document.createElement('label');
@@ -1020,7 +1012,6 @@ function createDraftEditDrawer(draft, summaryContainer) {
   titleInput.value = draft.title || '';
   titleGroup.append(titleLabel, titleInput);
 
-  // Type + Priority row
   const row1 = document.createElement('div');
   row1.className = 'field-grid-2';
 
@@ -1057,7 +1048,6 @@ function createDraftEditDrawer(draft, summaryContainer) {
   prioGroup.append(prioLabel, prioSelect);
   row1.append(typeGroup, prioGroup);
 
-  // Date + Time row
   const row2 = document.createElement('div');
   row2.className = 'field-grid-2';
 
@@ -1084,7 +1074,6 @@ function createDraftEditDrawer(draft, summaryContainer) {
   timeGroup.append(timeLabel, timeInput);
   row2.append(dateGroup, timeGroup);
 
-  // Subtasks
   const subtasksGroup = document.createElement('div');
   subtasksGroup.className = 'field-group';
   const subtasksLabel = document.createElement('label');
@@ -1097,7 +1086,6 @@ function createDraftEditDrawer(draft, summaryContainer) {
   subtasksInput.value = Array.isArray(draft.subtasks) ? draft.subtasks.join('\n') : '';
   subtasksGroup.append(subtasksLabel, subtasksInput);
 
-  // Notes & tags
   const notesGroup = document.createElement('div');
   notesGroup.className = 'field-group';
   const notesLabel = document.createElement('label');
@@ -1118,6 +1106,7 @@ function createDraftEditDrawer(draft, summaryContainer) {
     draft.priority = prioSelect.value;
     draft.due_date = dateInput.value || null;
     draft.due_time = timeInput.value || null;
+    draft.duration_minutes = typeSelect.value === 'event' ? (draft.duration_minutes || 60) : null;
     draft.subtasks = parseSubtasksText(subtasksInput.value);
     draft.tags = extractTags(notesInput.value, []);
     draft.description = cleanUserNotes(notesInput.value);
@@ -1127,7 +1116,7 @@ function createDraftEditDrawer(draft, summaryContainer) {
       draft.deep_link = buildTextFragmentUrl(draft.source_url, draft.source_quote);
     }
 
-    populateDraftSummaryDOM(summaryContainer, draft);
+    refreshAllDraftSummariesInPlace();
     updateBatchToolbarCounters();
     persistReviewDraftsToSession();
   };
@@ -1141,9 +1130,6 @@ function createDraftEditDrawer(draft, summaryContainer) {
   return drawer;
 }
 
-/**
- * Updates the Scan Page tab badge, Select All label, and Save Selected button count.
- */
 function updateBatchToolbarCounters() {
   const total = state.scanDrafts.length;
   const selectedCount = state.scanDrafts.filter((d) => d.selected).length;
@@ -1169,9 +1155,6 @@ function updateBatchToolbarCounters() {
     selectedCount > 0 ? `Save Selected (${selectedCount})` : 'Select items to save';
 }
 
-/**
- * Renders the full Batch Review Checklist in `Scan Page`.
- */
 function renderBatchReviewSection() {
   const drafts = state.scanDrafts;
   updateBatchToolbarCounters();
@@ -1203,23 +1186,19 @@ function renderBatchReviewSection() {
     body.className = 'item-body';
 
     const summaryContainer = document.createElement('div');
-    populateDraftSummaryDOM(summaryContainer, draft);
+    summaryContainer.className = 'draft-summary-box';
 
-    const editDrawer = createDraftEditDrawer(draft, summaryContainer);
+    const editDrawer = createDraftEditDrawer(draft);
     body.append(summaryContainer, editDrawer);
-
     card.append(checkbox, body);
+
+    populateDraftSummaryDOM(summaryContainer, draft);
     fragment.appendChild(card);
   }
 
   dom.scanDraftsList.appendChild(fragment);
 }
 
-/**
- * Delegated click/change handler for Batch Review cards in `Scan Page`.
- *
- * @param {Event} event
- */
 function handleScanDraftListEvent(event) {
   const target = event.target instanceof Element ? event.target : null;
   if (!target) {
@@ -1235,6 +1214,7 @@ function handleScanDraftListEvent(event) {
       if (card) {
         card.classList.toggle('is-unselected', !draft.selected);
       }
+      refreshAllDraftSummariesInPlace();
       updateBatchToolbarCounters();
       persistReviewDraftsToSession();
     }
@@ -1271,9 +1251,6 @@ function handleScanDraftListEvent(event) {
   }
 }
 
-/**
- * Persists all selected Batch Review items into `MikeRossDB` in one atomic transaction.
- */
 async function handleSaveSelectedClick() {
   const chosen = state.scanDrafts.filter((d) => d.selected && d.title?.trim());
   if (!chosen.length) {
@@ -1301,6 +1278,7 @@ async function handleSaveSelectedClick() {
     }));
 
     await addItemsBatch(recordsToSave);
+    notifyBadgesChanged();
 
     state.scanDrafts = [];
     state.scanTierLabel = '';
@@ -1319,10 +1297,10 @@ async function handleSaveSelectedClick() {
 }
 
 /* ==========================================================================
-   CLIP TAB (INSTANT PREVIEW CHIPS + SMART FILL + CRUD)
+   CLIP TAB (INSTANT PREVIEW CHIPS + LIVE CONFLICT RADAR + SMART FILL)
    ========================================================================== */
 
-function setActiveTab(tabName) {
+async function setActiveTab(tabName) {
   state.activeTab = tabName;
 
   for (const btn of dom.tabButtons) {
@@ -1336,7 +1314,10 @@ function setActiveTab(tabName) {
   }
 
   if (tabName === 'scan') {
-    inspectActiveTabForScanUI();
+    await inspectActiveTabForScanUI();
+  } else if (tabName === 'recall') {
+    await syncBasicActiveTabContext();
+    renderRecallView();
   }
 }
 
@@ -1363,6 +1344,51 @@ function showFormFeedback(message, isError = false) {
   }
 }
 
+/**
+ * Updates the non-blocking inline Conflict Radar banner inside the Clip capture card.
+ *
+ * @param {boolean} hasAnyInput
+ */
+function updateClipConflictBanner(hasAnyInput) {
+  if (!hasAnyInput) {
+    dom.clipConflictBanner.hidden = true;
+    dom.clipConflictBanner.textContent = '';
+    return;
+  }
+
+  const candidate = {
+    title: dom.fieldTitle.value.trim(),
+    item_type: dom.fieldType.value,
+    due_date: dom.fieldDueDate.value || null,
+    due_time: dom.fieldDueTime.value || null,
+    duration_minutes: dom.fieldType.value === 'event' ? 60 : null
+  };
+
+  const openItems = state.items.filter((item) => item.status === 'open');
+  const report = evaluateCandidateConflicts(candidate, openItems);
+
+  if (report.hasScheduleConflict && report.conflictWarning) {
+    dom.clipConflictBanner.textContent = report.conflictWarning;
+    dom.clipConflictBanner.className = 'conflict-banner is-conflict';
+    dom.clipConflictBanner.hidden = false;
+  } else if (report.hasDuplicate && report.duplicateWarning) {
+    dom.clipConflictBanner.textContent = report.duplicateWarning;
+    dom.clipConflictBanner.className = 'conflict-banner is-warn';
+    dom.clipConflictBanner.hidden = false;
+  } else if (report.hasSharedDeadline && report.sharedDeadlineNote) {
+    dom.clipConflictBanner.textContent = report.sharedDeadlineNote;
+    dom.clipConflictBanner.className = 'conflict-banner';
+    dom.clipConflictBanner.hidden = false;
+  } else if (report.densityNote) {
+    dom.clipConflictBanner.textContent = report.densityNote;
+    dom.clipConflictBanner.className = 'conflict-banner';
+    dom.clipConflictBanner.hidden = false;
+  } else {
+    dom.clipConflictBanner.hidden = true;
+    dom.clipConflictBanner.textContent = '';
+  }
+}
+
 function renderDraftPreviewChips() {
   dom.previewChips.replaceChildren();
 
@@ -1379,6 +1405,7 @@ function renderDraftPreviewChips() {
 
   dom.clearDraftBtn.hidden = !hasAnyInput;
   dom.smartFillBtn.hidden = rawQuick.length < 6;
+  updateClipConflictBanner(hasAnyInput);
 
   if (!hasAnyInput) {
     dom.previewChips.hidden = true;
@@ -1412,6 +1439,10 @@ function renderDraftPreviewChips() {
       text: `${subtasksCount} ${subtasksCount === 1 ? 'step' : 'steps'}`,
       className: 'chip'
     });
+  }
+
+  if (dom.fieldLinkPage.checked && state.tabInfo.domain) {
+    chips.push({ text: state.tabInfo.domain, className: 'chip' });
   }
 
   const allTags = extractTags(
@@ -1485,10 +1516,6 @@ function syncQuickCaptureDraft() {
   renderDraftPreviewChips();
 }
 
-/**
- * Runs the 3-Tier AI Router on the Clip textarea (`Smart fill`) to extract richer
- * structure, subtasks, and higher-confidence dates on demand.
- */
 async function handleSmartFillClick() {
   const raw = dom.quickCaptureInput.value.trim();
   if (!raw) {
@@ -1544,6 +1571,7 @@ function resetCaptureForm() {
   dom.fieldDueTime.value = '';
   dom.fieldSubtasks.value = '';
   dom.fieldNotes.value = '';
+  dom.fieldLinkPage.checked = false;
 
   state.detailsManuallyEdited = false;
   state.draftConfidence = 1.0;
@@ -1552,6 +1580,7 @@ function resetCaptureForm() {
 
   dom.previewChips.replaceChildren();
   dom.previewChips.hidden = true;
+  dom.clipConflictBanner.hidden = true;
   dom.smartFillBtn.hidden = true;
   dom.clearDraftBtn.hidden = true;
   dom.formFeedback.hidden = true;
@@ -1559,20 +1588,22 @@ function resetCaptureForm() {
 }
 
 /* ==========================================================================
-   SAVED COMMITMENT CARDS (CLIP, RECALL, BRIEFING)
+   SAVED CARDS, RECALL CONTEXTUAL VIEW & SINGLE-CARD BRIEFING SECTIONS
    ========================================================================== */
 
 /**
- * Builds a single XSS-safe, human-centric squircle item card.
+ * Builds a single XSS-safe squircle item card with optional Conflict Radar badge.
  *
  * @param {Record<string, any>} item
+ * @param {ReturnType<typeof evaluateCandidateConflicts> | null} [conflictInfo]
  * @returns {HTMLElement}
  */
-function createItemCardElement(item) {
+function createItemCardElement(item, conflictInfo = null) {
   const isDone = item.status === 'done';
+  const hasHardConflict = Boolean(!isDone && conflictInfo?.hasScheduleConflict);
 
   const card = document.createElement('article');
-  card.className = `item-card${isDone ? ' is-done' : ''}`;
+  card.className = `item-card${isDone ? ' is-done' : ''}${hasHardConflict ? ' has-conflict' : ''}`;
   card.dataset.itemId = item.id;
 
   const checkbox = document.createElement('input');
@@ -1648,6 +1679,13 @@ function createItemCardElement(item) {
     metaRow.appendChild(lowChip);
   }
 
+  if (hasHardConflict && conflictInfo?.conflictWarning) {
+    const conflictChip = document.createElement('span');
+    conflictChip.className = 'meta-chip meta-chip-conflict';
+    conflictChip.textContent = conflictInfo.conflictWarning;
+    metaRow.appendChild(conflictChip);
+  }
+
   if (Array.isArray(item.tags)) {
     for (const tag of item.tags) {
       const tagChip = document.createElement('span');
@@ -1664,15 +1702,18 @@ function createItemCardElement(item) {
     metaRow.appendChild(hintChip);
   }
 
-  if (item.deep_link) {
+  if (item.deep_link || item.source_url) {
+    const targetUrl = item.deep_link || item.source_url;
     const viewBtn = document.createElement('button');
     viewBtn.type = 'button';
     viewBtn.className = 'link-pill';
     viewBtn.dataset.action = 'open-deeplink';
     viewBtn.dataset.id = item.id;
-    viewBtn.title = item.source_domain ? `Open on ${item.source_domain}` : 'Open source highlight';
-    viewBtn.textContent = 'View on page ↗';
-    metaRow.appendChild(viewBtn);
+    viewBtn.title = item.source_domain ? `Open on ${item.source_domain}` : 'Open linked page';
+    viewBtn.textContent = item.deep_link ? 'View on page ↗' : `${item.source_domain || 'Open page'} ↗`;
+    if (targetUrl) {
+      metaRow.appendChild(viewBtn);
+    }
   }
 
   if (metaRow.childElementCount > 0) {
@@ -1700,67 +1741,228 @@ function createItemCardElement(item) {
   return card;
 }
 
-function renderItemList(container, items, emptyMessage, showGroupHeaders = false) {
-  container.replaceChildren();
-
+/**
+ * Appends a labeled section header + item cards to a DocumentFragment.
+ *
+ * @param {DocumentFragment} fragment
+ * @param {string} title
+ * @param {Array<Record<string, any>>} items
+ * @param {Map<string, any>} [conflictMap]
+ * @param {string} [labelModifierClass]
+ */
+function appendGroupSection(fragment, title, items, conflictMap = new Map(), labelModifierClass = '') {
   if (!items.length) {
+    return;
+  }
+
+  const headerRow = document.createElement('div');
+  headerRow.className = 'group-header-row';
+
+  const labelEl = document.createElement('h3');
+  labelEl.className = `group-label${labelModifierClass ? ` ${labelModifierClass}` : ''}`;
+  labelEl.textContent = title;
+
+  const countEl = document.createElement('span');
+  countEl.className = 'group-count';
+  countEl.textContent = String(items.length);
+
+  headerRow.append(labelEl, countEl);
+  fragment.appendChild(headerRow);
+
+  for (const item of items) {
+    fragment.appendChild(createItemCardElement(item, conflictMap.get(item.id) || null));
+  }
+}
+
+/**
+ * Renders the `Recall` tab:
+ * - Surfaces `"On This Page"` and `"Also on {domain}"` open items at top (deduplicated by `id`)
+ * - Supports instant keyword/#tag/domain search and quick filter pills
+ */
+function renderRecallView(conflictMap = new Map()) {
+  dom.recallItemsList.replaceChildren();
+
+  const context = partitionItemsForUrlContext(state.items, state.tabInfo.url);
+  dom.recallCount.textContent = String(context.badgeCount);
+  dom.recallCount.hidden = context.badgeCount === 0;
+
+  // Apply search + quick filter pills
+  const query = state.recallQuery.trim().toLowerCase();
+  const matchesFilter = (item) => {
+    if (state.recallFilter === 'open' && item.status !== 'open') {
+      return false;
+    }
+    if (state.recallFilter === 'event' && item.item_type !== 'event') {
+      return false;
+    }
+    if (state.recallFilter === 'high' && item.priority !== 'high') {
+      return false;
+    }
+    if (!query) {
+      return true;
+    }
+    const haystack = [
+      item.title,
+      item.description || '',
+      item.source_domain || '',
+      item.source_quote || '',
+      ...(item.subtasks || []),
+      ...(item.tags || []).map((t) => `#${t}`)
+    ]
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(query);
+  };
+
+  const filteredAll = state.items.filter(matchesFilter);
+  if (!filteredAll.length) {
     const emptyEl = document.createElement('div');
     emptyEl.className = 'empty-list';
-    emptyEl.textContent = emptyMessage;
-    container.appendChild(emptyEl);
+    emptyEl.textContent = query
+      ? `No matches for "${state.recallQuery.trim()}".`
+      : state.recallFilter !== 'all'
+        ? 'No commitments match this filter.'
+        : 'Your saved reminders will appear here for instant search and page recall.';
+    dom.recallItemsList.appendChild(emptyEl);
     return;
   }
 
   const fragment = document.createDocumentFragment();
-  if (!showGroupHeaders) {
-    for (const item of items) {
-      fragment.appendChild(createItemCardElement(item));
+  const pageMatches = context.pageItems.filter(matchesFilter);
+  const siteMatches = context.siteItems.filter(matchesFilter);
+  const contextualIds = new Set([
+    ...pageMatches.map((i) => i.id),
+    ...siteMatches.map((i) => i.id)
+  ]);
+  const remainingMatches = filteredAll.filter((item) => !contextualIds.has(item.id));
+
+  if (context.domain && !query) {
+    if (pageMatches.length === 0 && siteMatches.length === 0) {
+      const calmNote = document.createElement('div');
+      calmNote.className = 'context-calm-note';
+      calmNote.textContent = `Nothing open on ${context.domain} right now.`;
+      fragment.appendChild(calmNote);
+    } else {
+      appendGroupSection(fragment, 'On This Page', pageMatches, conflictMap, 'group-label-navy');
+      appendGroupSection(fragment, `Also on ${context.domain}`, siteMatches, conflictMap);
     }
-    container.appendChild(fragment);
+
+    if (remainingMatches.length > 0) {
+      const otherTitle =
+        pageMatches.length > 0 || siteMatches.length > 0 ? 'Other Saved Items' : 'All Saved Items';
+      appendGroupSection(fragment, otherTitle, remainingMatches, conflictMap);
+    }
+  } else {
+    // Active search query or non-webpage tab
+    appendGroupSection(fragment, 'On This Page', pageMatches, conflictMap, 'group-label-navy');
+    if (context.domain) {
+      appendGroupSection(fragment, `Also on ${context.domain}`, siteMatches, conflictMap);
+    }
+    const resultsLabel =
+      pageMatches.length > 0 || siteMatches.length > 0 ? 'Other Matches' : 'Matches';
+    appendGroupSection(fragment, resultsLabel, remainingMatches, conflictMap);
+  }
+
+  dom.recallItemsList.appendChild(fragment);
+}
+
+/**
+ * Safeguard #4: Renders `Briefing` with strict single-card partitioning across open items:
+ * `Needs Attention` -> `Overdue` -> `Today` -> `Upcoming` -> `Anytime`, plus collapsible `Completed`.
+ */
+function renderBriefingView(openItems, doneItems, conflictMap) {
+  dom.briefingItemsList.replaceChildren();
+
+  const now = new Date();
+  const { todayDate } = getLocalWallClock(now);
+
+  // Top summary totals computed across the FULL open set
+  const todayOpenTotal = openItems.filter((item) => item.due_date === todayDate).length;
+  const conflictOpenTotal = openItems.filter(
+    (item) => conflictMap.get(item.id)?.hasScheduleConflict
+  ).length;
+
+  dom.statOpen.textContent = String(openItems.length);
+  dom.statToday.textContent = String(todayOpenTotal);
+  dom.statConflicts.textContent = String(conflictOpenTotal);
+  dom.statConflictsCell.classList.toggle('has-conflicts', conflictOpenTotal > 0);
+
+  if (!openItems.length && !doneItems.length) {
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'empty-list';
+    emptyEl.textContent = 'Nothing on your radar yet.';
+    dom.briefingItemsList.appendChild(emptyEl);
     return;
   }
 
-  const openItems = items.filter((item) => item.status === 'open');
-  const doneItems = items.filter((item) => item.status === 'done');
+  // Partition each open item into AT MOST ONE section (no duplicate cards in DOM)
+  const needsAttention = [];
+  const overdue = [];
+  const today = [];
+  const upcoming = [];
+  const anytime = [];
 
-  if (openItems.length) {
-    const openHeader = document.createElement('div');
-    openHeader.className = 'group-label';
-    openHeader.textContent = 'Up Next';
-    fragment.appendChild(openHeader);
-    for (const item of openItems) {
-      fragment.appendChild(createItemCardElement(item));
+  for (const item of openItems) {
+    const conflict = conflictMap.get(item.id);
+    if (conflict?.hasScheduleConflict) {
+      needsAttention.push(item);
+    } else if (isItemOverdueLocal(item, now)) {
+      overdue.push(item);
+    } else if (item.due_date === todayDate) {
+      today.push(item);
+    } else if (item.due_date && item.due_date > todayDate) {
+      upcoming.push(item);
+    } else {
+      anytime.push(item);
     }
   }
 
-  if (doneItems.length) {
-    const doneHeader = document.createElement('div');
-    doneHeader.className = 'group-label';
-    doneHeader.textContent = 'Completed';
-    fragment.appendChild(doneHeader);
-    for (const item of doneItems) {
-      fragment.appendChild(createItemCardElement(item));
+  const fragment = document.createDocumentFragment();
+  appendGroupSection(fragment, 'Needs Attention', needsAttention, conflictMap, 'group-label-danger');
+  appendGroupSection(fragment, 'Overdue', overdue, conflictMap, 'group-label-danger');
+  appendGroupSection(fragment, 'Today', today, conflictMap, 'group-label-navy');
+  appendGroupSection(fragment, 'Upcoming', upcoming, conflictMap);
+  appendGroupSection(fragment, 'Anytime', anytime, conflictMap);
+
+  if (doneItems.length > 0) {
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'group-toggle-btn';
+    toggleBtn.dataset.action = 'toggle-completed-group';
+    toggleBtn.setAttribute('aria-expanded', String(state.briefingCompletedOpen));
+
+    const labelSpan = document.createElement('span');
+    labelSpan.textContent = `Completed (${doneItems.length})`;
+
+    const stateSpan = document.createElement('span');
+    stateSpan.textContent = state.briefingCompletedOpen ? 'Hide' : 'Show';
+
+    toggleBtn.append(labelSpan, stateSpan);
+    fragment.appendChild(toggleBtn);
+
+    if (state.briefingCompletedOpen) {
+      for (const doneItem of doneItems) {
+        fragment.appendChild(createItemCardElement(doneItem, null));
+      }
     }
   }
 
-  container.appendChild(fragment);
+  dom.briefingItemsList.appendChild(fragment);
 }
 
+/**
+ * Synchronizes counters, Conflict Radar maps, and lists across Clip, Recall, and Briefing.
+ */
 function renderAllViews() {
   const allItems = state.items;
-  const todayStr = formatLocalDate(new Date());
-
   const openItems = allItems.filter((item) => item.status === 'open');
   const doneItems = allItems.filter((item) => item.status === 'done');
-  const dueTodayOpen = openItems.filter((item) => item.due_date === todayStr);
+  const conflictMap = analyzeOpenSetConflicts(openItems);
 
   dom.briefingCount.textContent = String(openItems.length);
   dom.briefingCount.hidden = openItems.length === 0;
 
-  dom.statOpen.textContent = String(openItems.length);
-  dom.statToday.textContent = String(dueTodayOpen.length);
-  dom.statDone.textContent = String(doneItems.length);
-
+  // 1. Clip "Up Next" list
   if (openItems.length > 0) {
     dom.clipSavedSummary.textContent =
       openItems.length === 1 ? '1 open' : `${openItems.length} open`;
@@ -1770,42 +1972,34 @@ function renderAllViews() {
     dom.clipSavedSummary.textContent = '';
   }
 
-  renderItemList(
-    dom.clipItemsList,
-    allItems,
-    'Nothing up next. Type a quick reminder above or scan a page.'
-  );
+  dom.clipItemsList.replaceChildren();
+  if (!allItems.length) {
+    const emptyClip = document.createElement('div');
+    emptyClip.className = 'empty-list';
+    emptyClip.textContent = 'Nothing up next. Type a quick reminder above or scan a page.';
+    dom.clipItemsList.appendChild(emptyClip);
+  } else {
+    const clipFrag = document.createDocumentFragment();
+    for (const item of allItems) {
+      clipFrag.appendChild(createItemCardElement(item, conflictMap.get(item.id) || null));
+    }
+    dom.clipItemsList.appendChild(clipFrag);
+  }
 
-  const query = state.recallQuery.trim().toLowerCase();
-  const recallMatches = query
-    ? allItems.filter((item) => {
-        const haystack = [
-          item.title,
-          item.description || '',
-          item.source_domain || '',
-          ...(item.subtasks || []),
-          ...(item.tags || []).map((t) => `#${t}`)
-        ]
-          .join(' ')
-          .toLowerCase();
-        return haystack.includes(query);
-      })
-    : allItems;
-
-  renderItemList(
-    dom.recallItemsList,
-    recallMatches,
-    query
-      ? `No matches for "${state.recallQuery.trim()}".`
-      : 'Your saved reminders will appear here for instant search and recall.'
+  // Re-evaluate live Clip banner in case open items changed beneath an active draft
+  const hasDraftInput = Boolean(
+    dom.quickCaptureInput.value.trim() ||
+    dom.fieldTitle.value.trim() ||
+    dom.fieldDueDate.value ||
+    dom.fieldDueTime.value
   );
+  updateClipConflictBanner(hasDraftInput);
 
-  renderItemList(
-    dom.briefingItemsList,
-    allItems,
-    'Nothing on your radar yet.',
-    true
-  );
+  // 2. Recall contextual + search view
+  renderRecallView(conflictMap);
+
+  // 3. Briefing single-card partitioned agenda
+  renderBriefingView(openItems, doneItems, conflictMap);
 }
 
 async function refreshItemsFromDB() {
@@ -1839,6 +2033,12 @@ async function handleFormSubmit(event) {
   );
   const cleanDescription = cleanUserNotes(rawNotes);
 
+  const linkToActivePage = Boolean(
+    dom.fieldLinkPage.checked && !state.tabInfo.restricted && state.tabInfo.url
+  );
+  const sourceUrl = linkToActivePage ? stripTextDirective(state.tabInfo.url) : null;
+  const sourceDomain = linkToActivePage ? normalizeDomain(state.tabInfo.url) : null;
+
   try {
     await addItem({
       capture_type: 'text',
@@ -1850,11 +2050,15 @@ async function handleFormSubmit(event) {
       due_time: dom.fieldDueTime.value || null,
       subtasks,
       tags,
+      source_url: sourceUrl,
+      source_domain: sourceDomain,
       source_quote: state.draftSourceQuote,
+      deep_link: null,
       confidence: state.detailsManuallyEdited ? 1.0 : state.draftConfidence,
       status: 'open'
     });
 
+    notifyBadgesChanged();
     resetCaptureForm();
     await refreshItemsFromDB();
     showFormFeedback('Saved');
@@ -1875,6 +2079,7 @@ async function handleItemListAction(event) {
     const nextStatus = checkbox.checked ? 'done' : 'open';
     try {
       await updateItem(id, { status: nextStatus });
+      notifyBadgesChanged();
       await refreshItemsFromDB();
       if (state.scanDrafts.length) {
         renderBatchReviewSection();
@@ -1890,11 +2095,19 @@ async function handleItemListAction(event) {
     return;
   }
 
+  const toggleCompletedBtn = target.closest('button[data-action="toggle-completed-group"]');
+  if (toggleCompletedBtn) {
+    state.briefingCompletedOpen = !state.briefingCompletedOpen;
+    renderAllViews();
+    return;
+  }
+
   const deepLinkBtn = target.closest('button[data-action="open-deeplink"]');
   if (deepLinkBtn) {
     const item = state.items.find((entry) => entry.id === deepLinkBtn.dataset.id);
-    if (item?.deep_link) {
-      openVerifiedDeepLink(item.deep_link);
+    const urlToOpen = item?.deep_link || item?.source_url;
+    if (urlToOpen) {
+      openVerifiedDeepLink(urlToOpen);
     }
     return;
   }
@@ -1904,6 +2117,7 @@ async function handleItemListAction(event) {
     const id = deleteBtn.dataset.id;
     try {
       await deleteItem(id);
+      notifyBadgesChanged();
       await refreshItemsFromDB();
       if (state.scanDrafts.length) {
         renderBatchReviewSection();
@@ -1925,7 +2139,6 @@ function bindEvents() {
     });
   }
 
-  // Preferences toggle — refreshes runtime permission status every time it opens
   dom.settingsToggle.addEventListener('click', () => {
     const willOpen = dom.settingsPanel.hidden;
     dom.settingsPanel.hidden = !willOpen;
@@ -1942,6 +2155,13 @@ function bindEvents() {
       dom.fieldPriority.value = nextPriority;
       renderDraftPreviewChips();
     }
+  });
+
+  dom.settingAutoBadge.addEventListener('change', async () => {
+    state.settings = await saveSettings({
+      auto_badge: dom.settingAutoBadge.checked
+    });
+    notifyBadgesChanged();
   });
 
   dom.settingForceOffline.addEventListener('change', async () => {
@@ -2013,7 +2233,7 @@ function bindEvents() {
     dom.quickCaptureInput.focus();
   });
 
-  // Clip quick capture & Smart Fill
+  // Clip quick capture, Smart Fill & details
   dom.quickCaptureInput.addEventListener('input', syncQuickCaptureDraft);
   dom.quickCaptureInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
@@ -2058,10 +2278,27 @@ function bindEvents() {
     });
   }
 
+  dom.fieldLinkPage.addEventListener('change', () => {
+    renderDraftPreviewChips();
+  });
+
   dom.itemForm.addEventListener('submit', handleFormSubmit);
 
+  // Recall search & filter pills
   dom.recallSearchInput.addEventListener('input', () => {
     state.recallQuery = dom.recallSearchInput.value;
+    renderAllViews();
+  });
+
+  dom.recallFilterStrip.addEventListener('click', (event) => {
+    const btn = event.target instanceof Element ? event.target.closest('.filter-pill[data-recall-filter]') : null;
+    if (!btn) {
+      return;
+    }
+    state.recallFilter = btn.dataset.recallFilter || 'all';
+    for (const pill of dom.recallFilterButtons) {
+      pill.classList.toggle('is-active', pill === btn);
+    }
     renderAllViews();
   });
 
@@ -2078,6 +2315,7 @@ async function initPopup() {
     state.settings = await getSettings();
     dom.settingDefaultPriority.value = state.settings.default_priority;
     dom.fieldPriority.value = state.settings.default_priority;
+    dom.settingAutoBadge.checked = state.settings.auto_badge !== false;
     dom.settingForceOffline.checked = Boolean(state.settings.force_offline_parser);
     dom.settingByokEnabled.checked = Boolean(state.settings.byok_enabled);
     dom.settingByokEndpoint.value = state.settings.byok_endpoint || '';
@@ -2085,19 +2323,19 @@ async function initPopup() {
     dom.settingByokKey.value = state.settings.byok_api_key || '';
     dom.byokConfigFields.hidden = !state.settings.byok_enabled;
 
+    await syncBasicActiveTabContext();
     await refreshItemsFromDB();
 
-    // Restore unreviewed scan drafts or interrupted scan context from chrome.storage.session
     const savedSession = await readScanSession();
     if (savedSession?.status === 'review' && Array.isArray(savedSession.drafts) && savedSession.drafts.length > 0) {
       state.scanDrafts = savedSession.drafts;
       state.scanTierLabel = savedSession.tierLabel || '';
       state.scanSourceDomain = savedSession.sourceDomain || null;
       renderBatchReviewSection();
-      setActiveTab('scan');
+      await setActiveTab('scan');
     } else if (savedSession?.status === 'scanning' && savedSession.extractedPayload) {
       state.interruptedPayload = savedSession.extractedPayload;
-      setActiveTab('scan');
+      await setActiveTab('scan');
     }
   } catch (error) {
     console.error('[Mike Ross] Popup initialization failed:', error);
