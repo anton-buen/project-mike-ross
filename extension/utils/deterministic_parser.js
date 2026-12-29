@@ -2,13 +2,11 @@
  * Project Mike Ross — Deterministic JS Fallback Parser (Section 5.2, Tier 3)
  *
  * Pure, zero-dependency, offline natural-language parser.
- * Extracts:
- * - Relative & explicit dates (`today`, `tomorrow`, `next Friday`, `in N days`, `MM/DD`, `Month DD`, `YYYY-MM-DD`)
- * - 24-hour local times (`5pm`, `9:30am`, `17:00`, `EOD` -> `17:00`, `noon` -> `12:00`)
- * - Priority keywords (`urgent` / `asap` / `critical` -> `high`)
- * - Item classification (`task` vs `event`) and `#tags`
+ * Supports:
+ * 1. Single-item instant preview parsing (`parseTextDeterministically`)
+ * 2. Webpage/prose batch candidate splitting & commitment filtering (`parseBatchDeterministically`)
  *
- * Always returns an editable item draft with `confidence: 0.4` so the user is never blocked.
+ * Always returns editable item drafts with `confidence: 0.4` so the user is never blocked.
  */
 
 const WEEKDAYS = Object.freeze({
@@ -45,6 +43,16 @@ const MONTHS = Object.freeze({
   nov: 10, november: 10,
   dec: 11, december: 11
 });
+
+/** Strong commitment/deadline vocabulary used by offline webpage batch scanning. */
+const DEADLINE_SIGNAL_REGEX =
+  /\b(due|deadline|submit|turn\s+in|hand\s+in|deliverable|exam|midterm|final\s+exam|quiz|assignment|homework|problem\s+set|milestone|rsvp|register\s+by|complete\s+by|send\s+by|review\s+by|action\s+item|todo|next\s+step)\b/i;
+
+const ACTION_OR_EVENT_SIGNAL_REGEX =
+  /\b(submit|send|review|finish|complete|write|draft|prepare|upload|deliver|schedule|meeting|call|sync|interview|appointment|lecture|workshop|presentation|demo|standup|office\s+hours)\b/i;
+
+const BOILERPLATE_NOISE_REGEX =
+  /^(?:copyright\s*©|all\s+rights\s+reserved|privacy\s+policy|terms\s+of\s+service|cookie\s+preferences|last\s+updated|published\s+on|posted\s+on|sign\s+in|log\s+in|subscribe|skip\s+to\s+content)\b/i;
 
 /**
  * Formats a JS Date object as a local `YYYY-MM-DD` ISO calendar string
@@ -154,7 +162,6 @@ export function extractDueDate(text, referenceDate = new Date()) {
 
     let diff = (targetDay - currentDay + 7) % 7;
     if (diff === 0 && modifier !== 'this') {
-      // Bare weekday or "next Friday" spoken on a Friday resolves 7 days ahead.
       diff = 7;
     }
     return { due_date: formatLocalDate(addDays(today, diff)), matchedText: weekdayMatch[0] };
@@ -170,7 +177,6 @@ export function extractDueDate(text, referenceDate = new Date()) {
 
     let candidate = buildValidatedDate(year, monthIndex, day);
     if (candidate && !monthDayMatch[3] && candidate < today) {
-      // Roll forward to next year if no year was given and the date already passed.
       candidate = buildValidatedDate(year + 1, monthIndex, day);
     }
     if (candidate) {
@@ -178,7 +184,7 @@ export function extractDueDate(text, referenceDate = new Date()) {
     }
   }
 
-  // 6. Numeric MM/DD or MM/DD/YYYY (excludes common ratios like 24/7 or 1/2)
+  // 6. Numeric MM/DD or MM/DD/YYYY
   const numericDateRegex = /\b(?:on\s+|due\s+|by\s+)?(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])(?:\/(\d{2,4}))?\b/i;
   const numericMatch = text.match(numericDateRegex);
   if (numericMatch) {
@@ -199,7 +205,7 @@ export function extractDueDate(text, referenceDate = new Date()) {
     }
   }
 
-  // 7. Implicit same-day deadline shorthand ("EOD" / "COB" / "end of day" with no other date)
+  // 7. Implicit same-day deadline shorthand ("EOD" / "COB" / "end of day")
   if (/\b(eod|cob|end of day)\b/i.test(text)) {
     return { due_date: formatLocalDate(today), matchedText: null };
   }
@@ -214,7 +220,6 @@ export function extractDueDate(text, referenceDate = new Date()) {
  * @returns {{ due_time: string | null, matchedText: string | null }}
  */
 export function extractDueTime(text) {
-  // 1. Named business/clock anchors
   const eodMatch = text.match(/\b(?:by\s+|at\s+)?(eod|cob|end of day)\b/i);
   if (eodMatch) {
     return { due_time: '17:00', matchedText: eodMatch[0] };
@@ -230,7 +235,7 @@ export function extractDueTime(text) {
     return { due_time: '00:00', matchedText: midnightMatch[0] };
   }
 
-  // 2. 12-hour clock: "5pm", "5:30 pm", "at 9am", "12:15 p.m."
+  // 12-hour clock: "5pm", "5:30 pm", "at 9am", "11:59 p.m."
   const twelveHourRegex = /\b(?:at\s+|by\s+|@\s*)?(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(a\.?m\.?|p\.?m\.?)\b/i;
   const twelveMatch = text.match(twelveHourRegex);
   if (twelveMatch) {
@@ -250,7 +255,7 @@ export function extractDueTime(text) {
     };
   }
 
-  // 3. 24-hour clock: "17:00", "at 09:30", "@ 14:15"
+  // 24-hour clock: "17:00", "at 09:30", "@ 14:15"
   const twentyFourRegex = /(?:^|\s)(?:at\s+|by\s+|@\s*)?([01]?\d|2[0-3]):([0-5]\d)\b/i;
   const twentyFourMatch = text.match(twentyFourRegex);
   if (twentyFourMatch) {
@@ -273,14 +278,23 @@ export function extractDueTime(text) {
  * @returns {{ priority: 'low' | 'medium' | 'high', matchedText: string | null }}
  */
 export function extractPriority(text, defaultPriority = 'medium') {
-  const highMatch = text.match(/\b(urgent|asap|critical|immediately|high\s+priority|important|p0|p1)\b|!{2,}/i);
-  if (highMatch) {
-    return { priority: 'high', matchedText: highMatch[0] };
+  const removableHighMatch = text.match(/\b(urgent|asap|critical|immediately|high\s+priority|p0|p1)\b|!{2,}/i);
+  if (removableHighMatch) {
+    return { priority: 'high', matchedText: removableHighMatch[0] };
   }
 
-  const lowMatch = text.match(/\b(low\s+priority|whenever|no\s+rush|optional|someday|minor|p3)\b/i);
-  if (lowMatch) {
-    return { priority: 'low', matchedText: lowMatch[0] };
+  // Substantive high-stakes event words elevate priority without stripping the noun from the title
+  if (/\b(important|mandatory|final\s+exam|midterm)\b/i.test(text)) {
+    return { priority: 'high', matchedText: null };
+  }
+
+  const removableLowMatch = text.match(/\b(low\s+priority|whenever|no\s+rush|someday|p3)\b/i);
+  if (removableLowMatch) {
+    return { priority: 'low', matchedText: removableLowMatch[0] };
+  }
+
+  if (/\b(optional|minor|bonus|extra\s+credit)\b/i.test(text)) {
+    return { priority: 'low', matchedText: null };
   }
 
   return { priority: defaultPriority, matchedText: null };
@@ -293,8 +307,8 @@ export function extractPriority(text, defaultPriority = 'medium') {
  * @returns {'task' | 'event'}
  */
 export function extractItemType(text) {
-  const hasEventKeyword = /\b(meeting|call|sync|interview|appointment|lecture|class|exam|quiz|demo|standup|lunch|dinner|coffee|workshop|webinar|session)\b/i.test(text);
-  const hasTaskKeyword = /\b(submit|send|review|finish|complete|write|read|draft|fix|pay|buy|email|prepare|upload|turn\s+in|due|assignment|homework|deliver)\b/i.test(text);
+  const hasEventKeyword = /\b(meeting|call|sync|interview|appointment|lecture|class|exam|midterm|quiz|demo|standup|lunch|dinner|coffee|workshop|webinar|session|office\s+hours)\b/i.test(text);
+  const hasTaskKeyword = /\b(submit|send|review|finish|complete|write|read|draft|fix|pay|buy|email|prepare|upload|turn\s+in|hand\s+in|due|assignment|homework|problem\s+set|deliver)\b/i.test(text);
 
   if (hasEventKeyword && !hasTaskKeyword) {
     return 'event';
@@ -325,7 +339,8 @@ export function extractTags(text, defaultTags = []) {
  */
 function buildCleanTitle(rawText, removableTokens) {
   let working = rawText
-    .replace(/^(?:remind\s+me\s+to|todo:|task:|note:)\s+/i, '')
+    .replace(/^(?:remind\s+me\s+to|action\s*item:|next\s*step:|todo:|task:|note:)\s+/i, '')
+    .replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '')
     .replace(/#[a-z0-9_-]{1,24}/gi, '');
 
   for (const token of removableTokens) {
@@ -334,15 +349,19 @@ function buildCleanTitle(rawText, removableTokens) {
     }
   }
 
-  // Clean dangling temporal prepositions left at the end ("Submit brief by" -> "Submit brief")
   working = working
+    .replace(/\(\s*\)/g, ' ')
     .replace(/\s+/g, ' ')
     .replace(/[\s,\-–—:;]+$/g, '')
-    .replace(/\b(?:at|by|on|due|for)\s*$/i, '')
+    .replace(/\.+$/g, '')
+    .replace(/\b(?:is\s+due|due|at|by|on|for)\s*$/i, '')
     .replace(/^[\s,\-–—:;]+|[\s,\-–—:;]+$/g, '')
     .trim();
 
-  const fallback = rawText.replace(/\s+/g, ' ').trim();
+  const fallback = rawText
+    .replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   const chosen = working.length >= 3 ? working : fallback;
   return chosen.slice(0, 60);
 }
@@ -354,7 +373,8 @@ function buildCleanTitle(rawText, removableTokens) {
  * @param {{
  *   referenceDate?: Date,
  *   defaultPriority?: 'low' | 'medium' | 'high',
- *   defaultTags?: string[]
+ *   defaultTags?: string[],
+ *   verbatimQuote?: string
  * }} [options]
  * @returns {Record<string, any> | null}
  */
@@ -380,12 +400,14 @@ export function parseTextDeterministically(rawText, options = {}) {
     priorityResult.matchedText
   ]);
 
-  // Only populate description if the cleaned text exceeded the 60-char title limit,
-  // avoiding duplicate raw-input lines underneath short quick-captured titles.
   const collapsedRaw = trimmed.replace(/\s+/g, ' ');
   const description = collapsedRaw.length > 60 && title.length >= 60
     ? collapsedRaw.slice(0, 200)
     : null;
+
+  const quoteSource = typeof options.verbatimQuote === 'string' && options.verbatimQuote.trim()
+    ? options.verbatimQuote.trim()
+    : collapsedRaw;
 
   return {
     item_type: itemType,
@@ -397,34 +419,171 @@ export function parseTextDeterministically(rawText, options = {}) {
     duration_minutes: itemType === 'event' ? 60 : null,
     tags,
     subtasks: [],
-    source_quote: collapsedRaw.slice(0, 120),
+    source_quote: quoteSource.slice(0, 120),
     confidence: 0.4
   };
 }
 
 /**
- * Batch wrapper matching Section 5.1's `{ items: [...] }` Canonical Extraction Schema.
- * Splits multi-line bullet lists (up to 10 items) so Tier 3 works seamlessly in Phase 2.
+ * Splits prose or DOM blocks into clean candidate sentences/lines while keeping
+ * each candidate anchored to a single block so `source_quote` stays verbatim.
  *
  * @param {string} rawText
- * @param {Parameters<typeof parseTextDeterministically>[1]} [options]
+ * @param {string[]} [blocks]
+ * @returns {string[]}
+ */
+function splitIntoCandidateSegments(rawText, blocks = []) {
+  const sourceBlocks = Array.isArray(blocks) && blocks.length > 0
+    ? blocks
+    : rawText.split(/\r?\n+/);
+
+  const candidates = [];
+  for (const block of sourceBlocks) {
+    const cleanBlock = String(block || '').replace(/\s+/g, ' ').trim();
+    if (cleanBlock.length < 8) {
+      continue;
+    }
+
+    // Keep concise list items intact; split longer prose paragraphs on sentence boundaries.
+    if (cleanBlock.length <= 160) {
+      candidates.push(cleanBlock);
+      continue;
+    }
+
+    const sentences = cleanBlock.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [cleanBlock];
+    for (const sentence of sentences) {
+      const trimmed = sentence.trim();
+      if (trimmed.length >= 10) {
+        candidates.push(trimmed.slice(0, 260));
+      }
+    }
+  }
+  return candidates;
+}
+
+/**
+ * Scores a candidate segment for commitment/action likelihood during offline Scan Page.
+ * Returns `0` for non-actionable prose or navigation boilerplate.
+ *
+ * @param {string} segment
+ * @param {Date} referenceDate
+ * @returns {number}
+ */
+function scoreCandidateSegment(segment, referenceDate) {
+  if (segment.length < 10 || BOILERPLATE_NOISE_REGEX.test(segment)) {
+    return 0;
+  }
+  // Skip bare URLs or navigation menus with too few letters
+  if (/^https?:\/\//i.test(segment) || !/[a-z]{3,}/i.test(segment)) {
+    return 0;
+  }
+
+  const dateInfo = extractDueDate(segment, referenceDate);
+  const timeInfo = extractDueTime(segment);
+  const hasDeadlineWord = DEADLINE_SIGNAL_REGEX.test(segment);
+  const hasActionOrEventWord = ACTION_OR_EVENT_SIGNAL_REGEX.test(segment);
+  const isExplicitActionBullet = /^(?:todo|action\s*item|next\s*step)[:\s-]/i.test(segment);
+
+  let score = 0;
+  if (dateInfo.due_date) {
+    score += 3;
+  }
+  if (timeInfo.due_time) {
+    score += 2;
+  }
+  if (hasDeadlineWord) {
+    score += 4;
+  }
+  if (hasActionOrEventWord) {
+    score += 2;
+  }
+  if (isExplicitActionBullet) {
+    score += 4;
+  }
+
+  // Require either a strong deadline/action-bullet signal, OR a date/time paired with an action/event keyword.
+  if (hasDeadlineWord || isExplicitActionBullet) {
+    return score;
+  }
+  if ((dateInfo.due_date || timeInfo.due_time) && hasActionOrEventWord) {
+    return score;
+  }
+  return 0;
+}
+
+/**
+ * Offline Tier 3 Batch Extractor matching Section 5.1's `{ items: [...] }` schema.
+ * Extracts up to 10 actionable tasks/events/deadlines from webpage blocks or multi-line text.
+ *
+ * @param {string} rawText
+ * @param {{
+ *   blocks?: string[],
+ *   referenceDate?: Date,
+ *   defaultPriority?: 'low' | 'medium' | 'high',
+ *   defaultTags?: string[]
+ * }} [options]
  * @returns {{ items: Array<Record<string, any>> }}
  */
 export function parseBatchDeterministically(rawText, options = {}) {
   const trimmed = typeof rawText === 'string' ? rawText.trim() : '';
-  if (!trimmed) {
+  const blocks = Array.isArray(options.blocks) ? options.blocks : [];
+  if (!trimmed && blocks.length === 0) {
     return { items: [] };
   }
 
-  const lines = trimmed
-    .split(/\r?\n/)
-    .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim())
-    .filter(Boolean);
+  const referenceDate = options.referenceDate instanceof Date ? options.referenceDate : new Date();
+  const candidates = splitIntoCandidateSegments(trimmed, blocks);
 
-  const chunks = lines.length > 1 ? lines.slice(0, 10) : [trimmed];
-  const items = chunks
-    .map((chunk) => parseTextDeterministically(chunk, options))
-    .filter(Boolean);
+  // If the user passed a short single-line input directly, parse it without strict webpage filtering.
+  if (candidates.length === 1 && (!blocks.length || blocks.length === 1) && trimmed.length <= 160) {
+    const single = parseTextDeterministically(candidates[0], options);
+    return { items: single ? [single] : [] };
+  }
+
+  const scored = [];
+  for (let index = 0; index < candidates.length; index += 1) {
+    const segment = candidates[index];
+    const score = scoreCandidateSegment(segment, referenceDate);
+    if (score > 0) {
+      scored.push({ segment, score, index });
+    }
+  }
+
+  // Keep highest-confidence commitments while preserving reading order among top 10.
+  const topCandidates = scored
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, 14)
+    .sort((a, b) => a.index - b.index);
+
+  const seenKeys = new Set();
+  const items = [];
+
+  for (const entry of topCandidates) {
+    // Strip leading bullet markers from source_quote so WICG text fragments match cleanly
+    const cleanQuote = entry.segment
+      .replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '')
+      .trim()
+      .slice(0, 120);
+
+    const parsed = parseTextDeterministically(entry.segment, {
+      ...options,
+      verbatimQuote: cleanQuote
+    });
+    if (!parsed || parsed.title.length < 3) {
+      continue;
+    }
+
+    const dedupeKey = `${parsed.title.toLowerCase()}|${parsed.due_date || ''}`;
+    if (seenKeys.has(dedupeKey)) {
+      continue;
+    }
+    seenKeys.add(dedupeKey);
+    items.push(parsed);
+
+    if (items.length >= 10) {
+      break;
+    }
+  }
 
   return { items };
 }

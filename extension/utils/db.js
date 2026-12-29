@@ -4,6 +4,7 @@
  * Manages:
  * 1. IndexedDB database `MikeRossDB` (Version 1) with `items` and `sync_queue` object stores.
  * 2. User preferences in `chrome.storage.local` (`settings` key).
+ * 3. Canonical URL, domain normalization, and hash-aware WICG Text-Fragment deep links.
  *
  * Safe to import from both `popup.js` and the MV3 `background.js` service worker.
  */
@@ -17,12 +18,13 @@ export const STORES = Object.freeze({
 });
 
 /**
- * Default `chrome.storage.local` settings contract (Section 4.2).
+ * Default `chrome.storage.local` settings contract (Section 4.2 + offline test toggle).
  */
 export const DEFAULT_SETTINGS = Object.freeze({
   default_priority: 'medium',
   default_tags: [],
   auto_badge: true,
+  force_offline_parser: false,
   byok_enabled: false,
   byok_endpoint: '',
   byok_model: '',
@@ -36,6 +38,94 @@ const VALID_STATUSES = new Set(['open', 'done', 'archived']);
 
 /** Cached connection promise for the current execution context. */
 let dbPromise = null;
+
+/**
+ * Normalizes a hostname or URL into a clean lowercase domain without leading `www.`
+ * so `MikeRossDB`'s `by_domain` index matches consistently in Phase 3.
+ *
+ * @param {string | null | undefined} domainOrUrl
+ * @returns {string | null}
+ */
+export function normalizeDomain(domainOrUrl) {
+  if (typeof domainOrUrl !== 'string' || !domainOrUrl.trim()) {
+    return null;
+  }
+  const trimmed = domainOrUrl.trim();
+  try {
+    const hostname = trimmed.includes('://')
+      ? new URL(trimmed).hostname
+      : trimmed.split('/')[0].split(':')[0];
+    const clean = hostname.toLowerCase().replace(/^www\./, '').trim();
+    return clean || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Strips any existing WICG `:text=` / `:~:` fragment directive from a URL while
+ * preserving meaningful SPA or section hashes (e.g., Gmail `#inbox/...` or `#week-4`).
+ *
+ * @param {string | null | undefined} rawUrl
+ * @returns {string | null}
+ */
+export function stripTextDirective(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return null;
+  }
+  const trimmed = rawUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    const hashIndex = trimmed.indexOf('#');
+    if (hashIndex === -1) {
+      return trimmed;
+    }
+    const baseWithoutHash = trimmed.slice(0, hashIndex);
+    const rawFragment = trimmed.slice(hashIndex + 1);
+    const cleanFragment = rawFragment.split(':~:')[0];
+    return cleanFragment ? `${baseWithoutHash}#${cleanFragment}` : baseWithoutHash;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Percent-encodes a quote for WICG Scroll-to-Text-Fragment, explicitly escaping
+ * `-`, `,`, and `&` which `encodeURIComponent` leaves raw or treats as delimiters.
+ *
+ * @param {string} quote
+ * @returns {string}
+ */
+export function encodeTextFragmentValue(quote) {
+  return encodeURIComponent(quote.trim())
+    .replace(/-/g, '%2D')
+    .replace(/,/g, '%2C')
+    .replace(/&/g, '%26');
+}
+
+/**
+ * Builds a hash-aware WICG Text-Fragment deep link:
+ * - No existing hash -> `https://site.com/page#:~:text=...`
+ * - Existing hash (`#inbox/123` or `#week-4`) -> `https://site.com/page#week-4:~:text=...`
+ *
+ * @param {string | null | undefined} rawUrl
+ * @param {string | null | undefined} quote
+ * @returns {string | null}
+ */
+export function buildTextFragmentUrl(rawUrl, quote) {
+  const cleanUrl = stripTextDirective(rawUrl);
+  const trimmedQuote = typeof quote === 'string' ? quote.trim() : '';
+  if (!cleanUrl || !trimmedQuote) {
+    return null;
+  }
+  const encodedQuote = encodeTextFragmentValue(trimmedQuote.slice(0, 120));
+  return cleanUrl.includes('#')
+    ? `${cleanUrl}:~:text=${encodedQuote}`
+    : `${cleanUrl}#:~:text=${encodedQuote}`;
+}
 
 /**
  * Opens (and initializes on first run) `MikeRossDB` v1.
@@ -75,13 +165,11 @@ export function openDB() {
     request.onsuccess = () => {
       const db = request.result;
 
-      // Release handle cleanly if another context triggers a schema version upgrade.
       db.onversionchange = () => {
         db.close();
         dbPromise = null;
       };
 
-      // Reset cached promise if the browser closes an idle connection.
       db.onclose = () => {
         dbPromise = null;
       };
@@ -157,38 +245,32 @@ export function normalizeItemRecord(input = {}, existing = null) {
   }
 
   const tags = Array.isArray(merged.tags)
-    ? [...new Set(merged.tags.map((t) => String(t).trim()).filter(Boolean))]
+    ? [...new Set(merged.tags.map((t) => String(t).trim().replace(/^#+/, '').toLowerCase()).filter(Boolean))]
     : [];
 
   const subtasks = Array.isArray(merged.subtasks)
-    ? merged.subtasks.map((s) => String(s).trim()).filter(Boolean)
+    ? merged.subtasks.map((s) => String(s).trim()).filter(Boolean).slice(0, 10)
     : [];
 
-  const sourceUrl = typeof merged.source_url === 'string' && merged.source_url.trim()
-    ? merged.source_url.trim().split('#')[0]
-    : null;
-
-  let sourceDomain = typeof merged.source_domain === 'string' && merged.source_domain.trim()
-    ? merged.source_domain.trim()
-    : null;
-
-  if (!sourceDomain && sourceUrl) {
-    try {
-      sourceDomain = new URL(sourceUrl).hostname;
-    } catch {
-      sourceDomain = null;
-    }
-  }
+  const sourceUrl = stripTextDirective(merged.source_url);
+  const sourceDomain = normalizeDomain(merged.source_domain) || normalizeDomain(sourceUrl);
 
   const rawQuote = typeof merged.source_quote === 'string' ? merged.source_quote.trim() : '';
   const sourceQuote = rawQuote ? rawQuote.slice(0, 120) : null;
 
-  const deepLink =
-    typeof merged.deep_link === 'string' && merged.deep_link.trim()
-      ? merged.deep_link.trim()
-      : sourceUrl && sourceQuote
-        ? `${sourceUrl}#:~:text=${encodeURIComponent(sourceQuote)}`
-        : null;
+  let deepLink = null;
+  if (typeof merged.deep_link === 'string' && merged.deep_link.trim()) {
+    try {
+      const parsedDeep = new URL(merged.deep_link.trim());
+      if (parsedDeep.protocol === 'http:' || parsedDeep.protocol === 'https:') {
+        deepLink = merged.deep_link.trim();
+      }
+    } catch {
+      deepLink = null;
+    }
+  } else if (sourceUrl && sourceQuote) {
+    deepLink = buildTextFragmentUrl(sourceUrl, sourceQuote);
+  }
 
   const rawConfidence = typeof merged.confidence === 'number' && Number.isFinite(merged.confidence)
     ? merged.confidence
@@ -272,6 +354,34 @@ export async function addItem(draft) {
     tx.oncomplete = () => resolve(record);
     tx.onerror = () => reject(tx.error || new Error('Failed to add item to IndexedDB.'));
     tx.onabort = () => reject(tx.error || new Error('IndexedDB add transaction aborted.'));
+  });
+}
+
+/**
+ * Atomically inserts multiple items into `MikeRossDB.items` in one transaction.
+ * Used by Batch Scan Page's `"Save Selected"` action.
+ *
+ * @param {Array<Partial<Record<string, any>>>} drafts
+ * @returns {Promise<Array<Record<string, any>>>}
+ */
+export async function addItemsBatch(drafts) {
+  if (!Array.isArray(drafts) || drafts.length === 0) {
+    return [];
+  }
+  const records = drafts.map((draft) => normalizeItemRecord(draft, null));
+  const db = await openDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.ITEMS, 'readwrite');
+    const store = tx.objectStore(STORES.ITEMS);
+
+    for (const record of records) {
+      store.add(record);
+    }
+
+    tx.oncomplete = () => resolve(records);
+    tx.onerror = () => reject(tx.error || new Error('Failed to batch-save items to IndexedDB.'));
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB batch add transaction aborted.'));
   });
 }
 

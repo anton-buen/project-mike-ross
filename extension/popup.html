@@ -59,9 +59,80 @@
         <div class="settings-row">
           <div>
             <div class="settings-title">Smart parsing</div>
-            <div class="settings-sub">100% private &amp; local</div>
+            <div class="settings-sub">Active extraction engine</div>
           </div>
           <span id="ai-status-badge" class="status-pill">Checking...</span>
+        </div>
+
+        <div class="settings-divider"></div>
+
+        <div class="settings-row">
+          <div>
+            <div class="settings-title">Offline parser only</div>
+            <div class="settings-sub">Bypass AI and use local rules</div>
+          </div>
+          <input id="setting-force-offline" type="checkbox" class="ios-switch" aria-label="Offline parser only">
+        </div>
+
+        <div class="settings-divider"></div>
+
+        <div class="settings-row">
+          <div>
+            <div class="settings-title">Cloud AI fallback</div>
+            <div class="settings-sub">Optional Bring-Your-Own-Key</div>
+          </div>
+          <input id="setting-byok-enabled" type="checkbox" class="ios-switch" aria-label="Enable Cloud AI fallback">
+        </div>
+
+        <div id="byok-config-fields" class="byok-fields" hidden>
+          <div class="field-group">
+            <label for="setting-byok-endpoint" class="field-label">HTTPS Endpoint</label>
+            <input
+              id="setting-byok-endpoint"
+              type="url"
+              class="input-control"
+              autocomplete="off"
+              placeholder="https://api.openai.com/v1/chat/completions"
+            >
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field-group">
+              <label for="setting-byok-model" class="field-label">Model</label>
+              <input
+                id="setting-byok-model"
+                type="text"
+                class="input-control"
+                autocomplete="off"
+                placeholder="gpt-4o-mini"
+              >
+            </div>
+
+            <div class="field-group">
+              <label for="setting-byok-key" class="field-label">API Key</label>
+              <input
+                id="setting-byok-key"
+                type="password"
+                class="input-control"
+                autocomplete="off"
+                placeholder="sk-..."
+              >
+            </div>
+          </div>
+
+          <div class="byok-footer">
+            <span id="byok-perm-badge" class="status-pill status-pill-muted">Not configured</span>
+            <div class="byok-actions">
+              <button type="button" id="grant-byok-btn" class="btn btn-secondary btn-pill btn-xs" hidden>
+                Grant access
+              </button>
+              <button type="button" id="save-byok-btn" class="btn btn-primary btn-pill btn-xs">
+                Save key
+              </button>
+            </div>
+          </div>
+
+          <p id="byok-feedback" class="form-feedback" hidden></p>
         </div>
       </div>
     </section>
@@ -70,7 +141,8 @@
     <div class="nav-wrap">
       <nav class="capsule-nav" role="tablist" aria-label="Views">
         <button class="capsule-tab" role="tab" type="button" data-tab="scan" aria-selected="false" aria-controls="panel-scan">
-          Scan Page
+          <span>Scan Page</span>
+          <span id="scan-draft-badge" class="tab-badge" hidden>0</span>
         </button>
         <button class="capsule-tab is-active" role="tab" type="button" data-tab="clip" aria-selected="true" aria-controls="panel-clip">
           Clip
@@ -87,27 +159,81 @@
 
     <!-- Scrollable Grouped Viewport -->
     <main class="viewport">
-      <!-- TAB 1: SCAN PAGE -->
+      <!-- TAB 1: SCAN PAGE (Angle A — Batch Page-to-Action-Plan) -->
       <section id="panel-scan" class="tab-panel" role="tabpanel" data-panel="scan" hidden>
-        <div class="squircle-card hero-card">
-          <div class="hero-icon" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-              <polyline points="14 2 14 8 20 8"></polyline>
-              <line x1="9" y1="13" x2="15" y2="13"></line>
-              <line x1="9" y1="17" x2="13" y2="17"></line>
-            </svg>
+        <!-- Interrupted Scan Resume Banner -->
+        <div id="scan-resume-banner" class="squircle-card resume-banner" hidden>
+          <div class="resume-copy">
+            <div class="resume-title">Previous scan was interrupted</div>
+            <div id="resume-sub" class="resume-sub">Ready to finish extracting from your saved page snapshot.</div>
           </div>
-          <h2 class="card-heading">Turn Any Page into an Action Plan</h2>
-          <p class="card-copy">
-            Extract every deadline, task, and meeting from emails, syllabi, or docs in one pass—with deep-links back to the exact sentence.
+          <div class="resume-actions">
+            <button type="button" id="resume-scan-btn" class="btn btn-primary btn-pill btn-xs">Resume</button>
+            <button type="button" id="dismiss-resume-btn" class="text-btn">Dismiss</button>
+          </div>
+        </div>
+
+        <!-- Scan Launch Hero Card -->
+        <div id="scan-launch-card" class="squircle-card scan-hero-card">
+          <div class="scan-hero-top">
+            <span id="scan-context-pill" class="status-pill">Active page</span>
+          </div>
+          <h2 id="scan-heading" class="card-heading">Turn This Page into an Action Plan</h2>
+          <p id="scan-copy" class="card-copy">
+            Extract tasks, deadlines, and meetings in one pass—with highlights back to the exact sentence.
           </p>
+
           <div class="stack-actions">
-            <button type="button" class="btn btn-primary btn-pill btn-block" disabled>
-              Scan This Page · Coming Next
+            <button type="button" id="scan-page-btn" class="btn btn-primary btn-pill btn-block">
+              Scan This Page
             </button>
-            <button type="button" id="jump-to-clip-btn" class="btn btn-secondary btn-pill btn-block">
-              Add a Reminder Now
+            <button type="button" id="jump-to-clip-btn" class="btn btn-secondary btn-pill btn-block" hidden>
+              Add a Reminder in Clip
+            </button>
+          </div>
+        </div>
+
+        <!-- Active Scanning / Model Download Progress Card -->
+        <div id="scan-progress-card" class="squircle-card scan-progress-card" hidden>
+          <div class="progress-row">
+            <span class="spinner" aria-hidden="true"></span>
+            <div class="progress-text-col">
+              <div id="scan-progress-title" class="progress-title">Reading page and finding commitments...</div>
+              <div id="scan-progress-sub" class="progress-sub">Staying 100% private on your device</div>
+            </div>
+          </div>
+
+          <div id="scan-download-track" class="progress-track" hidden>
+            <div id="scan-download-fill" class="progress-fill"></div>
+          </div>
+
+          <div class="progress-actions">
+            <button type="button" id="cancel-scan-btn" class="btn btn-secondary btn-pill btn-xs">
+              Cancel
+            </button>
+          </div>
+        </div>
+
+        <p id="scan-feedback" class="form-feedback" role="status" aria-live="polite" hidden></p>
+
+        <!-- Batch Review Checklist -->
+        <div id="scan-review-section" class="list-section" hidden>
+          <div class="section-bar">
+            <div>
+              <h2 class="section-title">Review Extracted Plan</h2>
+              <span id="scan-results-meta" class="section-meta"></span>
+            </div>
+            <div class="batch-toolbar-actions">
+              <button type="button" id="scan-select-all-btn" class="text-btn text-btn-navy">Deselect all</button>
+              <button type="button" id="scan-discard-btn" class="text-btn">Clear</button>
+            </div>
+          </div>
+
+          <div id="scan-drafts-list" class="items-list"></div>
+
+          <div class="batch-save-bar">
+            <button type="button" id="save-selected-btn" class="btn btn-primary btn-pill btn-block">
+              Save Selected
             </button>
           </div>
         </div>
@@ -140,7 +266,7 @@
           <!-- Live Instant Parsed Preview Chips -->
           <div id="preview-chips" class="preview-chips" hidden aria-live="polite"></div>
 
-          <!-- Primary Capture Bar: Disclosure Toggle + Save Pill -->
+          <!-- Primary Capture Bar: Disclosure Toggle + Smart Fill + Save Pill -->
           <div class="capture-bar">
             <div class="capture-bar-left">
               <button
@@ -154,6 +280,16 @@
                 <svg class="chevron-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <polyline points="6 9 12 15 18 9"></polyline>
                 </svg>
+              </button>
+
+              <button
+                type="button"
+                id="smart-fill-btn"
+                class="smart-pill-btn"
+                hidden
+                title="Extract subtasks, dates, and details with AI"
+              >
+                Smart fill
               </button>
 
               <button type="button" id="clear-draft-btn" class="text-btn" hidden>
@@ -210,6 +346,17 @@
                 <label for="field-due-time" class="field-label">Time</label>
                 <input id="field-due-time" name="due_time" type="time" class="input-control">
               </div>
+            </div>
+
+            <div class="field-group">
+              <label for="field-subtasks" class="field-label">Subtasks</label>
+              <textarea
+                id="field-subtasks"
+                name="subtasks"
+                rows="2"
+                class="input-control input-subtasks"
+                placeholder="Optional steps (one per line)"
+              ></textarea>
             </div>
 
             <div class="field-group">
