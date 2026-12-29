@@ -1,13 +1,13 @@
 /**
- * Project Mike Ross — MV3 Background Service Worker (Phase 3: Toolbar Badge Radar)
+ * Project Mike Ross — MV3 Background Service Worker (Phase 4: Badge Radar + Atomic Crop)
  *
  * Responsibilities:
  * - Non-destructively merge `DEFAULT_SETTINGS` with existing `chrome.storage.local`
  *   settings on install/reload and initialize `MikeRossDB` v1.
- * - Maintain per-tab Silk Navy (`#1E3A5F`) toolbar badge counts when `settings.auto_badge`
- *   is enabled and the active webpage/domain has open commitments in `MikeRossDB`.
- * - Hydrate active-tab badges immediately on install, startup, settings changes,
- *   and cross-context `REFRESH_BADGES` messages from `popup.js`.
+ * - Maintain per-tab Silk Navy (`#1E3A5F`) toolbar badge counts (`settings.auto_badge`).
+ * - Safeguard #1 & #3: Atomically capture & crop user-selected tab regions on
+ *   `OffscreenCanvas` (DPR-scaled, JPEG-compressed into RAM-only `chrome.storage.session`),
+ *   attempt `chrome.action.openPopup()`, and never persist raw image bytes to disk.
  */
 
 import {
@@ -20,10 +20,158 @@ import {
 
 const BADGE_BG_COLOR = '#1E3A5F';
 const BADGE_TEXT_COLOR = '#FFFFFF';
+const CLIP_CROP_SESSION_KEY = 'clip_crop_session';
+const MAX_CROPPED_DIMENSION_PX = 1440;
+
+/**
+ * Decodes a `data:image/...;base64,...` URL into a binary `Blob` using `atob`
+ * (avoiding `fetch('data:...')` CSP edge cases).
+ *
+ * @param {string} dataUrl
+ * @returns {Blob}
+ */
+function dataUrlToBlob(dataUrl) {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Malformed data URL.');
+  }
+  const header = dataUrl.slice(5, commaIdx);
+  const mimeMatch = header.match(/^([^;]+)/);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/png';
+  const binary = atob(dataUrl.slice(commaIdx + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+/**
+ * Encodes a compact binary `Blob` into a `data:` URL in chunks without call-stack overflow.
+ *
+ * @param {Blob} blob
+ * @returns {Promise<string>}
+ */
+async function blobToDataUrl(blob) {
+  const buffer = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const parts = [];
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const slice = bytes.subarray(offset, offset + chunkSize);
+    parts.push(String.fromCharCode(...slice));
+  }
+  const base64 = btoa(parts.join(''));
+  return `data:${blob.type || 'image/jpeg'};base64,${base64}`;
+}
+
+/**
+ * Safeguard #1 & #3: Captures the clean untinted visible tab, crops the selected
+ * region on `OffscreenCanvas` using DPR/viewport pixel scaling, writes the compact
+ * JPEG snippet strictly to RAM-only `chrome.storage.session`, and attempts `openPopup()`.
+ *
+ * @param {Record<string, any>} message
+ * @param {chrome.runtime.MessageSender} sender
+ * @returns {Promise<{ ok: boolean, popupOpened: boolean, error?: string }>}
+ */
+async function handleCaptureCroppedRegion(message, sender) {
+  const tabId = sender?.tab?.id;
+  const windowId = sender?.tab?.windowId;
+  const rect = message?.rect;
+
+  if (typeof tabId !== 'number' || typeof windowId !== 'number' || !rect) {
+    return { ok: false, popupOpened: false, error: 'Invalid crop target.' };
+  }
+
+  let bitmap = null;
+  try {
+    const fullFrameDataUrl = await chrome.tabs.captureVisibleTab(windowId, {
+      format: 'png'
+    });
+    const fullBlob = dataUrlToBlob(fullFrameDataUrl);
+    bitmap = await createImageBitmap(fullBlob);
+
+    const viewportW = Number(message.viewportWidth) || bitmap.width;
+    const viewportH = Number(message.viewportHeight) || bitmap.height;
+    const fallbackDpr = Number(message.dpr) || 1;
+
+    const scaleX = viewportW > 0 ? bitmap.width / viewportW : fallbackDpr;
+    const scaleY = viewportH > 0 ? bitmap.height / viewportH : fallbackDpr;
+
+    const srcX = Math.max(0, Math.min(bitmap.width - 1, Math.round(rect.x * scaleX)));
+    const srcY = Math.max(0, Math.min(bitmap.height - 1, Math.round(rect.y * scaleY)));
+    const srcW = Math.max(1, Math.min(bitmap.width - srcX, Math.round(rect.width * scaleX)));
+    const srcH = Math.max(1, Math.min(bitmap.height - srcY, Math.round(rect.height * scaleY)));
+
+    const downscale = Math.min(1, MAX_CROPPED_DIMENSION_PX / Math.max(srcW, srcH));
+    const outW = Math.max(1, Math.round(srcW * downscale));
+    const outH = Math.max(1, Math.round(srcH * downscale));
+
+    const canvas = new OffscreenCanvas(outW, outH);
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) {
+      throw new Error('Unable to initialize OffscreenCanvas 2D context.');
+    }
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.drawImage(bitmap, srcX, srcY, srcW, srcH, 0, 0, outW, outH);
+
+    bitmap.close();
+    bitmap = null;
+
+    // Encode as compact JPEG (~0.88 quality) so chrome.storage.session stays tiny
+    const croppedBlob = await canvas.convertToBlob({
+      type: 'image/jpeg',
+      quality: 0.88
+    });
+    const croppedDataUrl = await blobToDataUrl(croppedBlob);
+
+    await chrome.storage.session.set({
+      [CLIP_CROP_SESSION_KEY]: {
+        status: 'pending',
+        croppedDataUrl,
+        mimeType: 'image/jpeg',
+        intersectingText: String(message.intersectingText || '').slice(0, 1500),
+        verbatimQuote: message.verbatimQuote ? String(message.verbatimQuote).slice(0, 120) : null,
+        pageUrl: message.pageUrl || sender.tab?.url || null,
+        domain: message.domain || null,
+        pageTitle: message.pageTitle || sender.tab?.title || '',
+        createdAt: Date.now()
+      }
+    });
+
+    let popupOpened = false;
+    try {
+      if (typeof chrome.action?.openPopup === 'function') {
+        await chrome.action.openPopup({ windowId });
+        popupOpened = true;
+      }
+    } catch {
+      popupOpened = false;
+    }
+
+    return { ok: true, popupOpened };
+  } catch (error) {
+    console.error('[Mike Ross] Screenshot crop failed:', error);
+    return {
+      ok: false,
+      popupOpened: false,
+      error: error?.message || 'Unable to capture selected region.'
+    };
+  } finally {
+    if (bitmap && typeof bitmap.close === 'function') {
+      try {
+        bitmap.close();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }
+}
 
 /**
  * Checks if a URL is eligible for contextual Recall badge matching.
- * Excludes internal browser pages and the Chrome Web Store.
  *
  * @param {string | null | undefined} rawUrl
  * @returns {boolean}
@@ -47,8 +195,7 @@ function isBadgeEligibleUrl(rawUrl) {
 }
 
 /**
- * Applies or clears the Silk Navy badge on a specific tab safely (ignoring tabs
- * that closed while an async IndexedDB read was in flight).
+ * Applies or clears the Silk Navy badge on a specific tab safely.
  *
  * @param {number} tabId
  * @param {number} count
@@ -67,17 +214,10 @@ async function setTabBadgeSafe(tabId, count) {
       }
     }
   } catch {
-    // Tab may have been closed before badge update completed; ignore safely.
+    // Tab may have closed before badge update completed; ignore safely.
   }
 }
 
-/**
- * Computes and updates the badge count for `(tabId, tabUrl)`.
- *
- * @param {number} tabId
- * @param {string | null | undefined} tabUrl
- * @param {boolean} autoBadgeEnabled
- */
 async function updateBadgeForTab(tabId, tabUrl, autoBadgeEnabled) {
   if (typeof tabId !== 'number') {
     return;
@@ -95,11 +235,6 @@ async function updateBadgeForTab(tabId, tabUrl, autoBadgeEnabled) {
   }
 }
 
-/**
- * Fetches a tab's current URL and refreshes its badge.
- *
- * @param {number} tabId
- */
 async function refreshBadgeForTabId(tabId) {
   if (typeof tabId !== 'number') {
     return;
@@ -115,10 +250,6 @@ async function refreshBadgeForTabId(tabId) {
   }
 }
 
-/**
- * Safeguard #2: Immediately hydrates (or clears) badges across all currently active
- * tabs so extension reloads, browser startups, and popup mutations reflect right away.
- */
 async function refreshAllActiveTabBadges() {
   try {
     const settings = await getSettings();
@@ -148,9 +279,6 @@ async function refreshAllActiveTabBadges() {
   }
 }
 
-/**
- * Seeds default settings non-destructively, warms IndexedDB, and hydrates badges.
- */
 async function initializeExtension() {
   try {
     const stored = await chrome.storage.local.get('settings');
@@ -180,7 +308,6 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
   refreshBadgeForTabId(tabId);
 });
 
-// Filter onUpdated strictly to URL changes or load completion to avoid redundant DB reads.
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (!changeInfo.url && changeInfo.status !== 'complete') {
     return;
@@ -198,12 +325,39 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message?.type === 'REFRESH_BADGES' || message?.type === 'ITEMS_CHANGED') {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || typeof message.type !== 'string') {
+    return false;
+  }
+
+  if (message.type === 'REFRESH_BADGES' || message.type === 'ITEMS_CHANGED') {
     refreshAllActiveTabBadges()
       .then(() => sendResponse({ ok: true }))
       .catch(() => sendResponse({ ok: false }));
     return true;
   }
+
+  if (message.type === 'REMOVE_CROP_CSS') {
+    const tabId = sender?.tab?.id;
+    if (typeof tabId === 'number') {
+      chrome.scripting
+        .removeCSS({ target: { tabId }, files: ['crop_tool.css'] })
+        .then(() => sendResponse({ ok: true }))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+    sendResponse({ ok: false });
+    return false;
+  }
+
+  if (message.type === 'CAPTURE_CROPPED_REGION') {
+    handleCaptureCroppedRegion(message, sender)
+      .then((res) => sendResponse(res))
+      .catch((err) =>
+        sendResponse({ ok: false, popupOpened: false, error: err?.message || 'Crop error' })
+      );
+    return true;
+  }
+
   return false;
 });

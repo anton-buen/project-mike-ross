@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mike Ross — Enable Microphone</title>
+  <link rel="stylesheet" href="./popup.css">
+  <style>
+    html, body {
+      width: 100%;
+      min-height: 100vh;
+      max-height: none;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .perm-card {
+      width: 100%;
+      max-width: 380px;
+      padding: 26px 24px;
+      text-align: center;
+    }
+    .perm-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .perm-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 16px;
+    }
+  </style>
+</head>
+<body>
+  <main class="squircle-card perm-card">
+    <div class="perm-brand">
+      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="#FAFAFA" stroke="#111315" stroke-width="1.5"/>
+        <polygon points="3,6 7.5,4.2 9.2,10 7.6,11 11.2,21 3,21" fill="#111315"/>
+        <polygon points="21,6 16.5,4.2 14.8,10 16.4,11 12.8,21 21,21" fill="#111315"/>
+        <polygon points="10.2,6.5 13.8,6.5 13.1,9.3 10.9,9.3" fill="#1E3A5F"/>
+        <polygon points="10.9,9.8 13.1,9.8 14.1,17.2 12,20 9.9,17.2" fill="#1E3A5F"/>
+        <polygon points="7.5,4.2 12,6.6 9.3,8.5" fill="#FFFFFF" stroke="#111315" stroke-width="1" stroke-linejoin="round"/>
+        <polygon points="16.5,4.2 12,6.6 14.7,8.5" fill="#FFFFFF" stroke="#111315" stroke-width="1" stroke-linejoin="round"/>
+      </svg>
+      <span class="brand-wordmark">MIKE ROSS</span>
+    </div>
+
+    <h1 id="perm-heading" class="card-heading">Enable Voice Notes</h1>
+    <p id="perm-copy" class="card-copy">
+      Allow microphone access once so you can dictate quick reminders directly inside the Mike Ross popup. Audio is transcribed live and never saved.
+    </p>
+
+    <p id="perm-status" class="form-feedback" role="status" aria-live="polite" hidden></p>
+
+    <div class="perm-actions">
+      <button id="allow-mic-btn" type="button" class="btn btn-primary btn-pill btn-block">
+        Allow Microphone
+      </button>
+      <button id="close-tab-btn" type="button" class="btn btn-secondary btn-pill btn-block" hidden>
+        Close Tab
+      </button>
+    </div>
+  </main>
+
+  <script type="module" src="./mic_permission.js"></script>
+</body>
+</html>

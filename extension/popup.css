@@ -519,6 +519,7 @@ body {
   transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
 }
 
+.mode-pill:hover:not(:disabled),
 .filter-pill:hover {
   color: var(--text-charcoal);
   background-color: rgba(17, 19, 21, 0.04);
@@ -538,10 +539,135 @@ body {
   opacity: 0.72;
 }
 
-.soon-dot {
-  font-size: 9.5px;
-  font-weight: 600;
-  color: var(--text-placeholder);
+/* Phase 4: Screenshot & Voice Context Controls inside Capture Card */
+.mode-context-box {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.crop-empty-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mode-helper-copy {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.crop-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.crop-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.crop-preview-badges,
+.crop-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.crop-thumb-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  overflow: hidden;
+  max-height: 118px;
+  padding: 4px;
+}
+
+.crop-preview-img {
+  display: block;
+  max-width: 100%;
+  max-height: 108px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.voice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.voice-status-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.voice-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: #C7C7CC;
+  flex-shrink: 0;
+  transition: background-color 160ms var(--ease-out);
+}
+
+.voice-dot.is-recording {
+  background-color: var(--status-danger);
+  box-shadow: 0 0 0 3px rgba(122, 31, 43, 0.16);
+  animation: voicePulse 1.15s ease-in-out infinite;
+}
+
+@keyframes voicePulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0.72;
+  }
+}
+
+.voice-status-text {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.btn-recording {
+  background-color: var(--status-danger);
+  color: #FFFFFF;
+}
+
+.btn-recording:hover:not(:disabled) {
+  background-color: #611721;
+}
+
+.voice-timer-track {
+  margin-top: 8px;
+  height: 4px;
+}
+
+.voice-timer-fill {
+  background-color: var(--status-danger);
 }
 
 /* Progressive Disclosure Capture Card */

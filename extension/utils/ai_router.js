@@ -39,6 +39,18 @@ export const AI_LANGUAGE_OPTIONS = Object.freeze({
 });
 
 /**
+ * Safeguard #2: Multimodal Prompt API options probed separately so devices
+ * with text-only Built-in AI degrade gracefully without throwing.
+ */
+export const MULTIMODAL_LANGUAGE_OPTIONS = Object.freeze({
+  expectedInputs: [
+    { type: 'text', languages: ['en'] },
+    { type: 'image' }
+  ],
+  expectedOutputs: [{ type: 'text', languages: ['en'] }]
+});
+
+/**
  * Canonical Extraction JSON Schema (Section 5.1).
  */
 export const EXTRACTION_SCHEMA = Object.freeze({
@@ -224,9 +236,76 @@ export async function getAIRouterStatus(rawSettings = {}) {
 }
 
 /**
+ * Parses a base64 `data:image/...` URL into `{ mimeType, base64Data }`.
+ *
+ * @param {string} dataUrl
+ * @returns {{ mimeType: string, base64Data: string } | null}
+ */
+export function extractDataUrlParts(dataUrl) {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) {
+    return null;
+  }
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    return null;
+  }
+  const header = dataUrl.slice(5, commaIdx);
+  if (!/;base64/i.test(header)) {
+    return null;
+  }
+  const mimeMatch = header.match(/^([^;]+)/);
+  const mimeType = mimeMatch && mimeMatch[1] ? mimeMatch[1].trim() : 'image/jpeg';
+  const base64Data = dataUrl.slice(commaIdx + 1).trim();
+  if (!base64Data) {
+    return null;
+  }
+  return { mimeType, base64Data };
+}
+
+/**
+ * Safeguard #2: Converts a transient `data:image/...;base64,...` URL into a
+ * binary `Blob` via `atob` -> `Uint8Array` -> `Blob` (avoiding `fetch('data:...')`
+ * CSP edge cases and never passing raw `data:` strings to `LanguageModel`).
+ *
+ * @param {string} dataUrl
+ * @returns {Blob}
+ */
+export function dataUrlToBlob(dataUrl) {
+  const parts = extractDataUrlParts(dataUrl);
+  if (!parts) {
+    throw new Error('Invalid base64 image data URL.');
+  }
+  const binary = atob(parts.base64Data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: parts.mimeType });
+}
+
+/**
+ * Probes Chrome Built-in AI multimodal image support separately from text-only support.
+ *
+ * @returns {Promise<string>}
+ */
+export async function getMultimodalAvailability() {
+  try {
+    if (
+      typeof globalThis.LanguageModel !== 'undefined' &&
+      typeof globalThis.LanguageModel.availability === 'function'
+    ) {
+      return await globalThis.LanguageModel.availability(MULTIMODAL_LANGUAGE_OPTIONS);
+    }
+  } catch {
+    // Hardware or browser build supports text-only or lacks multimodal Prompt API
+  }
+  return 'unavailable';
+}
+
+/**
  * Builds system instructions anchored to the user's current local date & timezone.
  *
- * @param {'batch' | 'single'} mode
+ * @param {'batch' | 'single' | 'image'} mode
  * @param {Date} referenceDate
  * @returns {string}
  */
@@ -235,10 +314,17 @@ function buildSystemPrompt(mode, referenceDate) {
   const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'long' }).format(referenceDate);
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local';
 
-  const modeInstruction =
-    mode === 'single'
-      ? 'Convert the user note into 1 structured task or event (extracting subtasks if multiple steps are mentioned).'
-      : 'Extract ALL actionable tasks, deadlines, deliverables, exams, and scheduled meetings/events from the provided webpage text (up to 10 items). Ignore navigation menus, boilerplate, and general background prose.';
+  let modeInstruction;
+  if (mode === 'single') {
+    modeInstruction =
+      'Convert the user note into 1 structured task or event (extracting subtasks if multiple steps are mentioned).';
+  } else if (mode === 'image') {
+    modeInstruction =
+      'Examine the cropped webpage screenshot snippet and extract the actionable task, deadline, deliverable, or scheduled event into 1 structured item (including subtasks if multiple steps are shown).';
+  } else {
+    modeInstruction =
+      'Extract ALL actionable tasks, deadlines, deliverables, exams, and scheduled meetings/events from the provided webpage text (up to 10 items). Ignore navigation menus, boilerplate, and general background prose.';
+  }
 
   return [
     'You are Project Mike Ross, a precise action-extraction engine.',
@@ -1130,5 +1216,428 @@ export async function routeSingleCapture(rawText, options = {}) {
     item: processed[0] || null,
     tierUsed,
     tierLabel
+  };
+}
+
+/**
+ * Safeguard #2: Tier 1 Multimodal on-device image extraction using Chrome's
+ * `LanguageModel` API with a binary `Blob` (`{ type: 'image', value: imageBlob }`).
+ *
+ * @param {{
+ *   croppedDataUrl: string,
+ *   pageTitle?: string,
+ *   referenceDate: Date,
+ *   signal?: AbortSignal,
+ *   allowDownloadGesture?: boolean,
+ *   onDownloadProgress?: (fraction: number) => void
+ * }} params
+ * @returns {Promise<{ items: Array<Record<string, any>> | null, needsGesture: boolean }>}
+ */
+async function runTier1MultimodalImageAI(params) {
+  if (
+    typeof globalThis.LanguageModel === 'undefined' ||
+    typeof globalThis.LanguageModel.availability !== 'function' ||
+    typeof globalThis.LanguageModel.create !== 'function'
+  ) {
+    return { items: null, needsGesture: false };
+  }
+
+  const availability = await getMultimodalAvailability();
+  if (availability === 'unavailable' || availability === 'no') {
+    return { items: null, needsGesture: false };
+  }
+
+  const needsDownload =
+    availability === 'downloadable' ||
+    availability === 'downloading' ||
+    availability === 'after-download';
+  if (needsDownload && !params.allowDownloadGesture) {
+    return { items: null, needsGesture: true };
+  }
+
+  const imageBlob = dataUrlToBlob(params.croppedDataUrl);
+  let session = null;
+
+  try {
+    const samplingParams = await getSafeSamplingParams();
+    const createOptions = {
+      ...MULTIMODAL_LANGUAGE_OPTIONS,
+      ...samplingParams,
+      initialPrompts: [
+        {
+          role: 'system',
+          content: buildSystemPrompt('image', params.referenceDate)
+        }
+      ]
+    };
+
+    if (params.signal) {
+      createOptions.signal = params.signal;
+    }
+
+    if (typeof params.onDownloadProgress === 'function') {
+      createOptions.monitor = (monitorTarget) => {
+        monitorTarget.addEventListener('downloadprogress', (event) => {
+          const loaded = typeof event.loaded === 'number' ? event.loaded : 0;
+          params.onDownloadProgress(Math.min(1, Math.max(0, loaded)));
+        });
+      };
+    }
+
+    session = await globalThis.LanguageModel.create(createOptions);
+
+    const promptInstruction = params.pageTitle
+      ? `Page Title: ${params.pageTitle.slice(0, 120)}\nExtract the commitment, deadline, or event shown in this screenshot snippet.`
+      : 'Extract the commitment, deadline, or event shown in this screenshot snippet.';
+
+    const multimodalPrompt = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', value: promptInstruction },
+          { type: 'image', value: imageBlob }
+        ]
+      }
+    ];
+
+    let rawReply;
+    try {
+      rawReply = await session.prompt(multimodalPrompt, {
+        responseConstraint: EXTRACTION_SCHEMA,
+        signal: params.signal
+      });
+    } catch (promptErr) {
+      if (isAbortError(promptErr, params.signal)) {
+        throw promptErr;
+      }
+      rawReply = await session.prompt(
+        [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                value: `${promptInstruction}\n\nRespond strictly with JSON matching {"items":[...]}.`
+              },
+              { type: 'image', value: imageBlob }
+            ]
+          }
+        ],
+        { signal: params.signal }
+      );
+    }
+
+    const parsed = parseStructuredJSONResponse(rawReply);
+    return {
+      items: parsed?.items?.length ? parsed.items.slice(0, 3) : null,
+      needsGesture: false
+    };
+  } finally {
+    if (session && typeof session.destroy === 'function') {
+      try {
+        session.destroy();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }
+}
+
+/**
+ * Tier 2 Vision BYOK fallback (Gemini `inlineData` or OpenAI-compatible `image_url`).
+ * Only called when the user explicitly enabled BYOK and granted host access.
+ *
+ * @param {{
+ *   croppedDataUrl: string,
+ *   pageTitle?: string,
+ *   referenceDate: Date,
+ *   settings: typeof DEFAULT_SETTINGS,
+ *   signal?: AbortSignal
+ * }} params
+ * @returns {Promise<{ items: Array<Record<string, any>> } | null>}
+ */
+async function runTier2VisionBYOK(params) {
+  const { settings } = params;
+  if (!settings.byok_enabled || !settings.byok_api_key?.trim() || !settings.byok_endpoint?.trim()) {
+    return null;
+  }
+
+  const parsedEndpoint = parseBYOKEndpoint(settings.byok_endpoint);
+  if (!parsedEndpoint) {
+    return null;
+  }
+
+  const granted = await hasBYOKHostPermission(parsedEndpoint.originPattern);
+  if (!granted) {
+    return null;
+  }
+
+  const imageParts = extractDataUrlParts(params.croppedDataUrl);
+  if (!imageParts) {
+    return null;
+  }
+
+  const apiKey = settings.byok_api_key.trim();
+  const systemPrompt = `${buildSystemPrompt('image', params.referenceDate)}\n\nJSON Schema:\n${JSON.stringify(EXTRACTION_SCHEMA)}`;
+  const userText = params.pageTitle
+    ? `Page Title: ${params.pageTitle.slice(0, 120)}\nExtract the actionable task or event from this cropped screenshot.`
+    : 'Extract the actionable task or event from this cropped screenshot.';
+
+  const isGeminiEndpoint =
+    parsedEndpoint.url.hostname.includes('generativelanguage.googleapis.com') ||
+    parsedEndpoint.url.pathname.includes(':generateContent');
+
+  let fetchUrl = parsedEndpoint.url.toString();
+  /** @type {RequestInit} */
+  let fetchOptions;
+
+  if (isGeminiEndpoint) {
+    if (!parsedEndpoint.url.pathname.includes(':generateContent')) {
+      const modelId = (settings.byok_model || 'gemini-2.5-flash').trim();
+      fetchUrl = `${parsedEndpoint.url.origin}/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
+    }
+    fetchOptions = {
+      method: 'POST',
+      signal: params.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: userText },
+              {
+                inlineData: {
+                  mimeType: imageParts.mimeType,
+                  data: imageParts.base64Data
+                }
+              }
+            ]
+          }
+        ],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: 'application/json'
+        }
+      })
+    };
+  } else {
+    if (/\/v1\/?$/i.test(parsedEndpoint.url.pathname)) {
+      fetchUrl = `${fetchUrl.replace(/\/$/, '')}/chat/completions`;
+    }
+    fetchOptions = {
+      method: 'POST',
+      signal: params.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model: (settings.byok_model || 'gpt-4o-mini').trim(),
+        temperature: 0.1,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: userText },
+              { type: 'image_url', image_url: { url: params.croppedDataUrl } }
+            ]
+          }
+        ]
+      })
+    };
+  }
+
+  const response = await fetch(fetchUrl, fetchOptions);
+  if (!response.ok) {
+    throw new Error(`BYOK vision endpoint returned HTTP ${response.status}`);
+  }
+
+  const data = await response.json();
+  const contentText = isGeminiEndpoint
+    ? data?.candidates?.[0]?.content?.parts?.[0]?.text || ''
+    : data?.choices?.[0]?.message?.content || '';
+
+  return parseStructuredJSONResponse(contentText);
+}
+
+/**
+ * Executes the 3-Tier AI Router for Phase 4 Screenshot Region Capture:
+ * 1. Tier 1 Multimodal `LanguageModel` (binary `Blob` input)
+ * 2. Tier 2 Vision BYOK (if configured & host-permitted)
+ * 3. Graceful fallback: routes intersecting DOM text inside the crop box through
+ *    `routeSingleCapture`, or prompts calm manual entry when cropping pure graphics offline.
+ *
+ * @param {{
+ *   croppedDataUrl: string,
+ *   mimeType?: string,
+ *   intersectingText?: string,
+ *   verbatimQuote?: string | null,
+ *   pageUrl?: string | null,
+ *   domain?: string | null,
+ *   pageTitle?: string
+ * }} cropPayload
+ * @param {{
+ *   settings?: Partial<typeof DEFAULT_SETTINGS>,
+ *   signal?: AbortSignal,
+ *   allowDownloadGesture?: boolean,
+ *   onDownloadProgress?: (fraction: number) => void,
+ *   referenceDate?: Date
+ * }} [options]
+ * @returns {Promise<{
+ *   item: Record<string, any> | null,
+ *   tierUsed: 1 | 2 | 3,
+ *   tierLabel: string,
+ *   fallbackNote: string | null,
+ *   multimodalNeedsGesture: boolean
+ * }>}
+ */
+export async function routeImageCapture(cropPayload, options = {}) {
+  const settings = { ...DEFAULT_SETTINGS, ...(options.settings || {}) };
+  const referenceDate = options.referenceDate instanceof Date ? options.referenceDate : new Date();
+  const croppedDataUrl = String(cropPayload?.croppedDataUrl || '');
+  const regionText = String(cropPayload?.intersectingText || '').trim();
+  const regionBlocks = regionText
+    ? regionText.split(/\r?\n+/).map((line) => line.trim()).filter(Boolean)
+    : [];
+
+  const canonicalUrl = stripTextDirective(cropPayload?.pageUrl || null);
+  const normalizedDomain =
+    normalizeDomain(cropPayload?.domain) || normalizeDomain(canonicalUrl);
+
+  let rawItems = null;
+  /** @type {1 | 2 | 3} */
+  let tierUsed = 3;
+  let tierLabel = 'Region text';
+  let fallbackNote = null;
+  let multimodalNeedsGesture = false;
+
+  if (!settings.force_offline_parser && croppedDataUrl) {
+    // Tier 1: Multimodal Chrome Built-in AI
+    try {
+      const tier1 = await runTier1MultimodalImageAI({
+        croppedDataUrl,
+        pageTitle: cropPayload?.pageTitle || '',
+        referenceDate,
+        signal: options.signal,
+        allowDownloadGesture: Boolean(options.allowDownloadGesture),
+        onDownloadProgress: options.onDownloadProgress
+      });
+      multimodalNeedsGesture = Boolean(tier1.needsGesture);
+      if (tier1.items?.length) {
+        rawItems = tier1.items;
+        tierUsed = 1;
+        tierLabel = 'On-device Vision AI';
+      }
+    } catch (err) {
+      if (isAbortError(err, options.signal)) {
+        throw err;
+      }
+      console.warn('[Mike Ross] Tier 1 Multimodal AI unavailable, falling back:', err?.message || err);
+    }
+
+    // Tier 2: Optional Vision BYOK
+    if (!rawItems) {
+      try {
+        const tier2 = await runTier2VisionBYOK({
+          croppedDataUrl,
+          pageTitle: cropPayload?.pageTitle || '',
+          referenceDate,
+          settings,
+          signal: options.signal
+        });
+        if (tier2?.items?.length) {
+          rawItems = tier2.items;
+          tierUsed = 2;
+          tierLabel = 'Cloud Vision AI';
+          multimodalNeedsGesture = false;
+        }
+      } catch (err) {
+        if (isAbortError(err, options.signal)) {
+          throw err;
+        }
+        console.warn('[Mike Ross] Tier 2 Vision BYOK failed, falling back:', err?.message || err);
+      }
+    }
+  }
+
+  // Tier 3 / Text-Only Hardware Fallback: use intersecting DOM text if available
+  if (!rawItems) {
+    if (regionText) {
+      const textFallback = await routeSingleCapture(regionText, {
+        ...options,
+        settings
+      });
+      if (textFallback.item) {
+        rawItems = [textFallback.item];
+        tierUsed = textFallback.tierUsed;
+        tierLabel = `${textFallback.tierLabel} · Region text`;
+        fallbackNote = multimodalNeedsGesture
+          ? 'Drafted from region text — tap "Analyze image" to run Vision AI.'
+          : 'Extracted from text inside your selected region.';
+      }
+    }
+
+    if (!rawItems) {
+      return {
+        item: null,
+        tierUsed: 3,
+        tierLabel: 'Manual entry',
+        fallbackNote: multimodalNeedsGesture
+          ? 'Tap "Analyze image" to run on-device Vision AI, or type a title below.'
+          : 'Vision AI is unavailable offline — enter the details from your snippet below.',
+        multimodalNeedsGesture
+      };
+    }
+  }
+
+  const processed = postProcessExtractedItems(rawItems, {
+    blocks: regionBlocks,
+    sourceUrl: canonicalUrl,
+    sourceDomain: normalizedDomain,
+    referenceDate,
+    defaultPriority: settings.default_priority,
+    defaultTags: settings.default_tags,
+    tierUsed
+  });
+
+  const bestItem = processed[0] || null;
+  if (bestItem) {
+    // Ensure verbatim quote & hash-aware deep link fall back to the crop box's DOM quote
+    const fallbackDomQuote =
+      typeof cropPayload?.verbatimQuote === 'string' && cropPayload.verbatimQuote.trim()
+        ? cropPayload.verbatimQuote.trim().slice(0, 120)
+        : null;
+
+    if (!bestItem.source_quote && fallbackDomQuote) {
+      bestItem.source_quote = fallbackDomQuote;
+    }
+    if (!bestItem.deep_link && canonicalUrl && bestItem.source_quote) {
+      bestItem.deep_link = buildTextFragmentUrl(canonicalUrl, bestItem.source_quote);
+    }
+
+    // Extra date/time backfill against regionText if Vision AI omitted date/time
+    if (regionText && (!bestItem.due_date || !bestItem.due_time)) {
+      if (!bestItem.due_date) {
+        bestItem.due_date = extractDueDate(regionText, referenceDate).due_date;
+      }
+      if (!bestItem.due_time) {
+        bestItem.due_time = extractDueTime(regionText).due_time;
+      }
+    }
+  }
+
+  return {
+    item: bestItem,
+    tierUsed,
+    tierLabel,
+    fallbackNote,
+    multimodalNeedsGesture
   };
 }

@@ -250,21 +250,79 @@
         </div>
       </section>
 
-      <!-- TAB 2: CLIP (Progressive Disclosure Quick Capture + Live Conflict Radar + Up Next) -->
+      <!-- TAB 2: CLIP (Progressive Disclosure Quick Capture + Screenshot + Voice + Live Conflict Radar) -->
       <section id="panel-clip" class="tab-panel" role="tabpanel" data-panel="clip">
-        <!-- Subtle Capture Mode Selector -->
-        <div class="mode-strip" role="group" aria-label="Capture mode">
-          <button type="button" class="mode-pill is-active">Text</button>
-          <button type="button" class="mode-pill" disabled title="Screenshot region capture arrives in Phase 4">
-            Screenshot <span class="soon-dot">Soon</span>
+        <!-- Capture Mode Selector -->
+        <div id="clip-mode-strip" class="mode-strip" role="group" aria-label="Capture mode">
+          <button type="button" class="mode-pill is-active" data-clip-mode="text" aria-pressed="true">
+            Text
           </button>
-          <button type="button" class="mode-pill" disabled title="Voice note capture arrives in Phase 4">
-            Voice <span class="soon-dot">Soon</span>
+          <button type="button" class="mode-pill" data-clip-mode="screenshot" aria-pressed="false">
+            Screenshot
+          </button>
+          <button type="button" class="mode-pill" data-clip-mode="voice" aria-pressed="false">
+            Voice
           </button>
         </div>
 
         <!-- Elevated Squircle Capture Card -->
         <form id="item-form" class="squircle-card capture-card" novalidate>
+          <!-- Screenshot Region Capture Launcher & Ephemeral Preview -->
+          <div id="screenshot-mode-box" class="mode-context-box" hidden>
+            <div id="crop-empty-bar" class="crop-empty-bar">
+              <p id="crop-empty-copy" class="mode-helper-copy">
+                Drag across any task, schedule row, or flyer on the active page.
+              </p>
+              <button type="button" id="start-crop-btn" class="btn btn-primary btn-pill btn-xs">
+                Select Region on Page
+              </button>
+            </div>
+
+            <div id="crop-preview-card" class="crop-preview-card" hidden>
+              <div class="crop-preview-header">
+                <div class="crop-preview-badges">
+                  <span id="crop-source-pill" class="status-pill">Snippet</span>
+                  <span id="crop-status-pill" class="status-pill status-pill-muted">Ready</span>
+                </div>
+                <div class="crop-preview-actions">
+                  <button type="button" id="analyze-crop-btn" class="smart-pill-btn" hidden>
+                    Analyze image
+                  </button>
+                  <button type="button" id="recapture-crop-btn" class="text-btn text-btn-navy">
+                    Recapture
+                  </button>
+                  <button type="button" id="discard-crop-btn" class="text-btn">
+                    Discard
+                  </button>
+                </div>
+              </div>
+
+              <div class="crop-thumb-frame">
+                <img id="crop-preview-img" class="crop-preview-img" alt="Selected webpage region">
+              </div>
+
+              <div id="crop-download-track" class="progress-track" hidden>
+                <div id="crop-download-fill" class="progress-fill"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Voice Capture Controls (Safeguard #4: Pause-Tolerant + 60s Cap) -->
+          <div id="voice-mode-box" class="mode-context-box" hidden>
+            <div class="voice-bar">
+              <div class="voice-status-wrap">
+                <span id="voice-dot" class="voice-dot" aria-hidden="true"></span>
+                <span id="voice-status-text" class="voice-status-text">Tap Record and speak naturally</span>
+              </div>
+              <button type="button" id="voice-record-btn" class="btn btn-primary btn-pill btn-xs">
+                Record
+              </button>
+            </div>
+            <div id="voice-timer-track" class="progress-track voice-timer-track" hidden>
+              <div id="voice-timer-fill" class="progress-fill voice-timer-fill"></div>
+            </div>
+          </div>
+
           <label for="quick-capture-input" class="sr-only">Quick reminder</label>
           <textarea
             id="quick-capture-input"

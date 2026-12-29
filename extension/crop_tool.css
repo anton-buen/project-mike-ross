@@ -1,0 +1,102 @@
+/**
+ * Project Mike Ross — Screenshot Crop Overlay Styles (Phase 4)
+ * Scoped strictly to #mike-ross-crop-root and #mike-ross-crop-toast so host webpage
+ * styles are never affected and teardown leaves zero visual trace.
+ */
+
+html.mike-ross-cropping,
+html.mike-ross-cropping body {
+  overflow: hidden !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+#mike-ross-crop-root {
+  all: initial;
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  z-index: 2147483646 !important;
+  cursor: crosshair !important;
+  touch-action: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, sans-serif !important;
+}
+
+#mike-ross-crop-backdrop {
+  position: fixed !important;
+  inset: 0 !important;
+  background: rgba(17, 19, 21, 0.28) !important;
+  pointer-events: none !important;
+  transition: opacity 120ms ease !important;
+}
+
+#mike-ross-crop-root.is-dragging #mike-ross-crop-backdrop {
+  background: transparent !important;
+}
+
+#mike-ross-crop-box {
+  position: fixed !important;
+  display: none;
+  box-sizing: border-box !important;
+  border: 2px solid #1E3A5F !important;
+  outline: 1px solid rgba(255, 255, 255, 0.92) !important;
+  border-radius: 8px !important;
+  box-shadow: 0 0 0 9999px rgba(17, 19, 21, 0.36) !important;
+  pointer-events: none !important;
+}
+
+#mike-ross-crop-pill {
+  position: fixed !important;
+  top: 18px !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  padding: 8px 14px !important;
+  border-radius: 999px !important;
+  background: rgba(17, 19, 21, 0.9) !important;
+  backdrop-filter: blur(12px) !important;
+  color: #FAFAFA !important;
+  font-size: 12.5px !important;
+  font-weight: 500 !important;
+  letter-spacing: -0.01em !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22) !important;
+  z-index: 2147483647 !important;
+}
+
+#mike-ross-crop-cancel {
+  all: unset;
+  cursor: pointer !important;
+  padding: 2px 8px !important;
+  border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.14) !important;
+  color: #FFFFFF !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+}
+
+#mike-ross-crop-cancel:hover {
+  background: rgba(255, 255, 255, 0.24) !important;
+}
+
+#mike-ross-crop-toast {
+  all: initial;
+  position: fixed !important;
+  top: 18px !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  padding: 9px 16px !important;
+  border-radius: 999px !important;
+  background: #1E3A5F !important;
+  color: #FFFFFF !important;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, sans-serif !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  box-shadow: 0 6px 20px rgba(17, 19, 21, 0.24) !important;
+  z-index: 2147483647 !important;
+  pointer-events: none !important;
+}

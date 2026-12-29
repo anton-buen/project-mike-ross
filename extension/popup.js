@@ -1,17 +1,20 @@
 /**
- * Project Mike Ross — Tailored Minimalist Popup Controller (Phase 3)
+ * Project Mike Ross — Tailored Minimalist Popup Controller (Phase 4)
  *
  * Implements:
  * - Angle A: Batch `Scan Page` + 3-Tier AI Router + session draft persistence
  * - Angle B: Contextual `Recall` ("On This Page" & "Also on {domain}" + search/filters),
  *   live non-blocking `Conflict Radar` across Clip, Scan Page, and Briefing,
  *   single-card Briefing agenda sections, and instant cross-context Toolbar Badge sync
+ * - Phase 4 Quick Clip Modes: `Text`, `Screenshot` (atomic DPR region crop + multimodal
+ *   binary Blob vision routing), and `Voice` (pause-tolerant Web Speech API + 60s cap)
  */
 
 import {
   getAIRouterStatus,
   parseBYOKEndpoint,
   routeBatchExtraction,
+  routeImageCapture,
   routeSingleCapture
 } from './utils/ai_router.js';
 import {
@@ -42,11 +45,16 @@ import {
 } from './utils/deterministic_parser.js';
 
 const SCAN_SESSION_KEY = 'scan_session';
+const CLIP_CROP_SESSION_KEY = 'clip_crop_session';
+const VOICE_MAX_DURATION_MS = 60000;
+const VOICE_FLUSH_TIMEOUT_MS = 900;
 
 const state = {
   activeTab: 'clip',
+  clipMode: 'text',
   detailsOpen: false,
   detailsManuallyEdited: false,
+  aiHydratedDraft: false,
   items: [],
   settings: { ...DEFAULT_SETTINGS },
 
@@ -54,6 +62,16 @@ const state = {
   draftConfidence: 1.0,
   draftTags: [],
   draftSourceQuote: null,
+  draftFromVoice: false,
+
+  // Phase 4 Screenshot crop state (ephemeral RAM-only via chrome.storage.session)
+  activeCropSession: null,
+  cropContext: null,
+  isAnalyzingCrop: false,
+
+  // Phase 4 Voice capture state
+  isRecordingVoice: false,
+  isFlushingVoice: false,
 
   // Active browser tab context (shared by Scan Page, Clip link-to-page, and Recall)
   tabInfo: {
@@ -61,6 +79,7 @@ const state = {
     url: null,
     domain: null,
     restricted: false,
+    restrictionReason: '',
     hasSelection: false,
     selectionPreview: ''
   },
@@ -80,6 +99,18 @@ const state = {
 
 /** Active AbortController for cancelling an in-flight Scan Page request. */
 let activeScanAbort = null;
+
+/** Active AbortController for cancelling an in-flight Screenshot Vision AI request. */
+let activeCropAbort = null;
+
+/** Active Web Speech API controller state (Safeguard #4). */
+let activeRecognition = null;
+let voiceAutoStopTimer = null;
+let voiceTickerInterval = null;
+let voiceStartedAt = 0;
+let voiceBaseText = '';
+let voiceFinalText = '';
+let voiceInterimText = '';
 
 const dom = {
   settingsToggle: document.getElementById('settings-toggle'),
@@ -130,6 +161,27 @@ const dom = {
   saveSelectedBtn: document.getElementById('save-selected-btn'),
 
   // Clip elements
+  clipModeStrip: document.getElementById('clip-mode-strip'),
+  clipModeButtons: Array.from(document.querySelectorAll('.mode-pill[data-clip-mode]')),
+  screenshotModeBox: document.getElementById('screenshot-mode-box'),
+  cropEmptyBar: document.getElementById('crop-empty-bar'),
+  cropEmptyCopy: document.getElementById('crop-empty-copy'),
+  startCropBtn: document.getElementById('start-crop-btn'),
+  cropPreviewCard: document.getElementById('crop-preview-card'),
+  cropSourcePill: document.getElementById('crop-source-pill'),
+  cropStatusPill: document.getElementById('crop-status-pill'),
+  analyzeCropBtn: document.getElementById('analyze-crop-btn'),
+  recaptureCropBtn: document.getElementById('recapture-crop-btn'),
+  discardCropBtn: document.getElementById('discard-crop-btn'),
+  cropPreviewImg: document.getElementById('crop-preview-img'),
+  cropDownloadTrack: document.getElementById('crop-download-track'),
+  cropDownloadFill: document.getElementById('crop-download-fill'),
+  voiceModeBox: document.getElementById('voice-mode-box'),
+  voiceDot: document.getElementById('voice-dot'),
+  voiceStatusText: document.getElementById('voice-status-text'),
+  voiceRecordBtn: document.getElementById('voice-record-btn'),
+  voiceTimerTrack: document.getElementById('voice-timer-track'),
+  voiceTimerFill: document.getElementById('voice-timer-fill'),
   itemForm: document.getElementById('item-form'),
   quickCaptureInput: document.getElementById('quick-capture-input'),
   previewChips: document.getElementById('preview-chips'),
@@ -353,6 +405,33 @@ function persistReviewDraftsToSession() {
   });
 }
 
+async function readCropSession() {
+  if (!chrome.storage?.session) {
+    return null;
+  }
+  try {
+    const stored = await chrome.storage.session.get(CLIP_CROP_SESSION_KEY);
+    return stored?.[CLIP_CROP_SESSION_KEY] || null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeCropSession(payload) {
+  if (!chrome.storage?.session) {
+    return;
+  }
+  try {
+    if (!payload) {
+      await chrome.storage.session.remove(CLIP_CROP_SESSION_KEY);
+    } else {
+      await chrome.storage.session.set({ [CLIP_CROP_SESSION_KEY]: payload });
+    }
+  } catch {
+    // Ignore ephemeral session storage errors quietly
+  }
+}
+
 /* ==========================================================================
    PREFERENCES & SAFEGUARD #2 BYOK PERMISSION FLOW
    ========================================================================== */
@@ -565,13 +644,16 @@ async function syncBasicActiveTabContext() {
       tabId: tab.id,
       url: tab.url || null,
       domain,
-      restricted: check.restricted
+      restricted: check.restricted,
+      restrictionReason: check.reason || ''
     };
 
     const canLinkPage = Boolean(!check.restricted && normalizePageMatchKey(tab.url));
-    dom.clipLinkPageRow.hidden = !canLinkPage;
-    if (canLinkPage && domain) {
-      dom.fieldLinkPageLabel.textContent = `Link to this page (${domain})`;
+    if (!state.cropContext?.sourceUrl) {
+      dom.clipLinkPageRow.hidden = !canLinkPage;
+      if (canLinkPage && domain) {
+        dom.fieldLinkPageLabel.textContent = `Link to this page (${domain})`;
+      }
     }
   } catch {
     // Ignore tab query errors quietly
@@ -1297,10 +1379,14 @@ async function handleSaveSelectedClick() {
 }
 
 /* ==========================================================================
-   CLIP TAB (INSTANT PREVIEW CHIPS + LIVE CONFLICT RADAR + SMART FILL)
+   CLIP TAB (MODES: TEXT / SCREENSHOT / VOICE + LIVE CONFLICT RADAR)
    ========================================================================== */
 
 async function setActiveTab(tabName) {
+  if (state.isRecordingVoice && tabName !== 'clip') {
+    await stopVoiceRecording({ skipAIRefine: false });
+  }
+
   state.activeTab = tabName;
 
   for (const btn of dom.tabButtons) {
@@ -1318,7 +1404,612 @@ async function setActiveTab(tabName) {
   } else if (tabName === 'recall') {
     await syncBasicActiveTabContext();
     renderRecallView();
+  } else if (tabName === 'clip') {
+    await syncBasicActiveTabContext();
+    if (state.clipMode === 'screenshot') {
+      renderScreenshotModeUI();
+    } else if (state.clipMode === 'voice') {
+      renderVoiceModeUI();
+    }
   }
+}
+
+/**
+ * Switches between `Text`, `Screenshot`, and `Voice` quick-capture modes inside `Clip`.
+ *
+ * @param {'text' | 'screenshot' | 'voice'} mode
+ */
+async function setClipMode(mode) {
+  const validMode = ['text', 'screenshot', 'voice'].includes(mode) ? mode : 'text';
+  if (state.isRecordingVoice && validMode !== 'voice') {
+    await stopVoiceRecording({ skipAIRefine: false });
+  }
+
+  state.clipMode = validMode;
+
+  for (const btn of dom.clipModeButtons) {
+    const active = btn.dataset.clipMode === validMode;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+
+  dom.screenshotModeBox.hidden = validMode !== 'screenshot';
+  dom.voiceModeBox.hidden = validMode !== 'voice';
+
+  if (validMode === 'screenshot') {
+    dom.quickCaptureInput.placeholder = state.activeCropSession
+      ? 'Review or edit extracted reminder...'
+      : 'Or type a reminder manually...';
+    await syncBasicActiveTabContext();
+    renderScreenshotModeUI();
+  } else if (validMode === 'voice') {
+    dom.quickCaptureInput.placeholder = 'Your spoken words appear here live — edit anytime...';
+    renderVoiceModeUI();
+  } else {
+    dom.quickCaptureInput.placeholder = 'Remind me to...';
+  }
+}
+
+/* --------------------------------------------------------------------------
+   SCREENSHOT REGION CAPTURE (Safeguards #1, #2, #3)
+   -------------------------------------------------------------------------- */
+
+function renderScreenshotModeUI() {
+  const hasCrop = Boolean(state.activeCropSession?.croppedDataUrl);
+  dom.cropEmptyBar.hidden = hasCrop;
+  dom.cropPreviewCard.hidden = !hasCrop;
+
+  if (!hasCrop) {
+    if (state.tabInfo.restricted) {
+      dom.cropEmptyCopy.textContent =
+        'Chrome blocks region capture on protected tabs. Switch to a normal webpage or type below.';
+      dom.startCropBtn.disabled = true;
+    } else {
+      dom.cropEmptyCopy.textContent =
+        'Drag across any task, schedule row, or flyer on the active page.';
+      dom.startCropBtn.disabled = false;
+    }
+  }
+}
+
+/**
+ * Launches `crop_tool.css` + `crop_tool.js` on the active webpage and closes the popup
+ * so the user can drag-select a region cleanly.
+ */
+async function handleStartCropClick() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab || typeof tab.id !== 'number') {
+      showFormFeedback('Open a webpage first to capture a region.', true);
+      return;
+    }
+
+    const check = classifyTabUrlRestriction(tab.url);
+    if (check.restricted) {
+      state.tabInfo.restricted = true;
+      renderScreenshotModeUI();
+      showFormFeedback(check.reason, true);
+      return;
+    }
+
+    await chrome.scripting.insertCSS({
+      target: { tabId: tab.id },
+      files: ['crop_tool.css']
+    });
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      files: ['crop_tool.js']
+    });
+
+    window.close();
+  } catch {
+    state.tabInfo.restricted = true;
+    renderScreenshotModeUI();
+    showFormFeedback(
+      'Chrome prevented region capture on this tab. Type your reminder below instead.',
+      true
+    );
+  }
+}
+
+/**
+ * Wipes ephemeral screenshot bytes from both DOM memory and `chrome.storage.session`
+ * (Constraint C5: zero raw image bytes persisted).
+ */
+async function clearCropSessionState() {
+  if (activeCropAbort) {
+    activeCropAbort.abort();
+    activeCropAbort = null;
+  }
+  state.activeCropSession = null;
+  state.cropContext = null;
+  state.isAnalyzingCrop = false;
+
+  dom.cropPreviewImg.removeAttribute('src');
+  dom.cropDownloadTrack.hidden = true;
+  dom.cropDownloadFill.style.width = '0%';
+  dom.analyzeCropBtn.hidden = true;
+
+  await writeCropSession(null);
+  await syncBasicActiveTabContext();
+  renderScreenshotModeUI();
+}
+
+/**
+ * Applies structured fields returned by `routeImageCapture` or `routeSingleCapture`
+ * into the Clip form and triggers live preview chips + Conflict Radar.
+ *
+ * @param {Record<string, any>} item
+ * @param {{ syncQuickInput?: boolean }} [opts]
+ */
+function applyStructuredItemToClipForm(item, opts = {}) {
+  if (!item) {
+    return;
+  }
+  if (opts.syncQuickInput) {
+    dom.quickCaptureInput.value = item.title || '';
+  }
+
+  dom.fieldTitle.value = item.title || '';
+  dom.fieldType.value = item.item_type || 'task';
+  dom.fieldPriority.value = item.priority || state.settings?.default_priority || 'medium';
+  dom.fieldDueDate.value = item.due_date || '';
+  dom.fieldDueTime.value = item.due_time || '';
+  dom.fieldSubtasks.value = Array.isArray(item.subtasks) ? item.subtasks.join('\n') : '';
+
+  const tagText = (item.tags || []).map((t) => `#${t}`).join(' ');
+  dom.fieldNotes.value = [item.description, tagText].filter(Boolean).join(' ');
+
+  state.draftConfidence = typeof item.confidence === 'number' ? item.confidence : 0.85;
+  state.draftTags = Array.isArray(item.tags) ? item.tags : [];
+  if (item.source_quote) {
+    state.draftSourceQuote = item.source_quote;
+  }
+  state.aiHydratedDraft = true;
+  state.detailsManuallyEdited = false;
+
+  if ((Array.isArray(item.subtasks) && item.subtasks.length > 0) || state.draftConfidence < 0.5) {
+    setDetailsDrawerOpen(true);
+  }
+
+  renderDraftPreviewChips();
+}
+
+/**
+ * Runs 3-Tier Multimodal Vision routing on `state.activeCropSession` and caches the
+ * structured draft metadata in `chrome.storage.session` until the user saves or discards.
+ *
+ * @param {{ allowDownloadGesture: boolean }} options
+ */
+async function analyzeActiveCropSession({ allowDownloadGesture = false } = {}) {
+  if (!state.activeCropSession?.croppedDataUrl || state.isAnalyzingCrop) {
+    return;
+  }
+
+  if (activeCropAbort) {
+    activeCropAbort.abort();
+  }
+  const abortController = new AbortController();
+  activeCropAbort = abortController;
+
+  state.isAnalyzingCrop = true;
+  dom.cropStatusPill.textContent = 'Analyzing...';
+  dom.cropStatusPill.className = 'status-pill';
+  dom.analyzeCropBtn.disabled = true;
+  dom.cropDownloadTrack.hidden = true;
+  dom.cropDownloadFill.style.width = '0%';
+
+  try {
+    const result = await routeImageCapture(state.activeCropSession, {
+      settings: state.settings,
+      signal: abortController.signal,
+      allowDownloadGesture,
+      onDownloadProgress(fraction) {
+        const pct = Math.round(fraction * 100);
+        dom.cropStatusPill.textContent = `Downloading AI ${pct}%`;
+        dom.cropDownloadTrack.hidden = false;
+        dom.cropDownloadFill.style.width = `${pct}%`;
+      }
+    });
+
+    dom.cropStatusPill.textContent = result.tierLabel;
+    dom.cropStatusPill.className =
+      result.tierUsed === 1 || result.tierUsed === 2
+        ? 'status-pill'
+        : 'status-pill status-pill-muted';
+    dom.analyzeCropBtn.hidden = !result.multimodalNeedsGesture;
+
+    if (result.item) {
+      state.cropContext = {
+        sourceUrl: result.item.source_url || state.cropContext?.sourceUrl || null,
+        sourceDomain: result.item.source_domain || state.cropContext?.sourceDomain || null,
+        sourceQuote: result.item.source_quote || state.cropContext?.sourceQuote || null,
+        deepLink: result.item.deep_link || state.cropContext?.deepLink || null
+      };
+      applyStructuredItemToClipForm(result.item, { syncQuickInput: true });
+    } else {
+      renderDraftPreviewChips();
+      dom.quickCaptureInput.focus();
+    }
+
+    if (result.fallbackNote) {
+      showFormFeedback(result.fallbackNote, false);
+    }
+
+    // Cache parsed state in session so reopening popup before Save restores instantly
+    if (state.activeCropSession) {
+      const updatedSession = {
+        ...state.activeCropSession,
+        status: 'parsed',
+        parsedItem: result.item || null,
+        tierLabel: result.tierLabel,
+        tierUsed: result.tierUsed,
+        fallbackNote: result.fallbackNote || null,
+        multimodalNeedsGesture: Boolean(result.multimodalNeedsGesture)
+      };
+      state.activeCropSession = updatedSession;
+      await writeCropSession(updatedSession);
+    }
+  } catch (error) {
+    if (error?.name !== 'AbortError' && !abortController.signal.aborted) {
+      dom.cropStatusPill.textContent = 'Manual entry';
+      dom.cropStatusPill.className = 'status-pill status-pill-muted';
+      showFormFeedback('Could not analyze image — type the details below.', true);
+    }
+  } finally {
+    if (activeCropAbort === abortController) {
+      activeCropAbort = null;
+    }
+    state.isAnalyzingCrop = false;
+    dom.analyzeCropBtn.disabled = false;
+    dom.cropDownloadTrack.hidden = true;
+  }
+}
+
+/**
+ * Safeguard #3: Hydrates a pending or parsed `clip_crop_session` into `Clip -> Screenshot`.
+ *
+ * @param {Record<string, any>} cropSession
+ */
+async function hydrateCropSession(cropSession) {
+  state.activeCropSession = cropSession;
+
+  const canonicalUrl = stripTextDirective(cropSession.pageUrl || null);
+  const normalizedDomain =
+    normalizeDomain(cropSession.domain) || normalizeDomain(canonicalUrl);
+  const verbatimQuote =
+    typeof cropSession.verbatimQuote === 'string' && cropSession.verbatimQuote.trim()
+      ? cropSession.verbatimQuote.trim().slice(0, 120)
+      : null;
+  const deepLink =
+    canonicalUrl && verbatimQuote
+      ? buildTextFragmentUrl(canonicalUrl, verbatimQuote)
+      : null;
+
+  state.cropContext = {
+    sourceUrl: canonicalUrl,
+    sourceDomain: normalizedDomain,
+    sourceQuote: verbatimQuote,
+    deepLink
+  };
+
+  dom.cropPreviewImg.src = cropSession.croppedDataUrl;
+  dom.cropSourcePill.textContent = normalizedDomain || 'Captured region';
+
+  if (canonicalUrl) {
+    dom.clipLinkPageRow.hidden = false;
+    dom.fieldLinkPage.checked = true;
+    dom.fieldLinkPageLabel.textContent = normalizedDomain
+      ? `Link to ${normalizedDomain}`
+      : 'Link to source page';
+  }
+
+  await setActiveTab('clip');
+  await setClipMode('screenshot');
+
+  if (cropSession.status === 'parsed') {
+    dom.cropStatusPill.textContent = cropSession.tierLabel || 'Ready';
+    dom.cropStatusPill.className =
+      cropSession.tierUsed === 1 || cropSession.tierUsed === 2
+        ? 'status-pill'
+        : 'status-pill status-pill-muted';
+    dom.analyzeCropBtn.hidden = !cropSession.multimodalNeedsGesture;
+
+    if (cropSession.parsedItem) {
+      applyStructuredItemToClipForm(cropSession.parsedItem, { syncQuickInput: true });
+    } else {
+      renderDraftPreviewChips();
+      if (cropSession.fallbackNote) {
+        showFormFeedback(cropSession.fallbackNote, false);
+      }
+    }
+  } else {
+    await analyzeActiveCropSession({ allowDownloadGesture: false });
+  }
+}
+
+/* --------------------------------------------------------------------------
+   VOICE CAPTURE (Safeguard #4: Pause-Tolerant + 60s Cap + Mic Helper)
+   -------------------------------------------------------------------------- */
+
+function getSpeechRecognitionCtor() {
+  return globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition || null;
+}
+
+function formatSecondsMMSS(ms) {
+  const totalSec = Math.min(60, Math.max(0, Math.floor(ms / 1000)));
+  const mins = Math.floor(totalSec / 60);
+  const secs = String(totalSec % 60).padStart(2, '0');
+  return `${mins}:${secs}`;
+}
+
+function renderVoiceModeUI() {
+  const SpeechCtor = getSpeechRecognitionCtor();
+  if (!SpeechCtor) {
+    dom.voiceRecordBtn.disabled = true;
+    dom.voiceRecordBtn.textContent = 'Unavailable';
+    dom.voiceRecordBtn.classList.remove('btn-recording');
+    dom.voiceDot.classList.remove('is-recording');
+    dom.voiceStatusText.textContent = 'Voice input unsupported in this browser — type below';
+    dom.voiceTimerTrack.hidden = true;
+    return;
+  }
+
+  dom.voiceRecordBtn.disabled = state.isFlushingVoice;
+
+  if (state.isRecordingVoice) {
+    dom.voiceRecordBtn.textContent = 'Stop';
+    dom.voiceRecordBtn.classList.remove('btn-primary');
+    dom.voiceRecordBtn.classList.add('btn-recording');
+    dom.voiceDot.classList.add('is-recording');
+    dom.voiceTimerTrack.hidden = false;
+  } else {
+    dom.voiceRecordBtn.textContent = 'Record';
+    dom.voiceRecordBtn.classList.remove('btn-recording');
+    dom.voiceRecordBtn.classList.add('btn-primary');
+    dom.voiceDot.classList.remove('is-recording');
+    dom.voiceTimerTrack.hidden = true;
+    dom.voiceTimerFill.style.width = '0%';
+    if (!state.isFlushingVoice) {
+      dom.voiceStatusText.textContent = dom.quickCaptureInput.value.trim()
+        ? 'Tap Record to add more, or review below'
+        : 'Tap Record and speak naturally';
+    }
+  }
+}
+
+function openMicPermissionHelperTab() {
+  try {
+    chrome.tabs.create({
+      url: chrome.runtime.getURL('mic_permission.html'),
+      active: true
+    });
+  } catch {
+    // Ignore tab open errors safely
+  }
+}
+
+async function startVoiceRecording() {
+  if (state.isRecordingVoice || state.isFlushingVoice) {
+    return;
+  }
+
+  const SpeechCtor = getSpeechRecognitionCtor();
+  if (!SpeechCtor) {
+    renderVoiceModeUI();
+    return;
+  }
+
+  // Pre-check microphone permission: Chrome extension popups cannot render native mic prompts.
+  if (navigator.permissions?.query) {
+    try {
+      const permStatus = await navigator.permissions.query({
+        name: /** @type {PermissionName} */ ('microphone')
+      });
+      if (permStatus.state === 'prompt' || permStatus.state === 'denied') {
+        openMicPermissionHelperTab();
+        showFormFeedback('Allow microphone access in the opened tab, then tap Record.', false);
+        return;
+      }
+    } catch {
+      // Proceed to SpeechRecognition if Permissions API does not support 'microphone'
+    }
+  }
+
+  const recognition = new SpeechCtor();
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  recognition.lang = navigator.language || 'en-US';
+
+  voiceBaseText = dom.quickCaptureInput.value.trim();
+  voiceFinalText = '';
+  voiceInterimText = '';
+  voiceStartedAt = Date.now();
+  activeRecognition = recognition;
+  state.isRecordingVoice = true;
+  state.draftFromVoice = true;
+  dom.formFeedback.hidden = true;
+
+  dom.voiceStatusText.textContent = 'Listening · 0:00 / 1:00';
+  renderVoiceModeUI();
+
+  recognition.onresult = (event) => {
+    let newlyFinalized = '';
+    let latestInterim = '';
+
+    for (let i = event.resultIndex; i < event.results.length; i += 1) {
+      const res = event.results[i];
+      const phrase = res?.[0]?.transcript || '';
+      if (res.isFinal) {
+        newlyFinalized += ` ${phrase}`;
+      } else {
+        latestInterim += ` ${phrase}`;
+      }
+    }
+
+    if (newlyFinalized.trim()) {
+      voiceFinalText = `${voiceFinalText} ${newlyFinalized}`.replace(/\s+/g, ' ').trim();
+    }
+    voiceInterimText = latestInterim.replace(/\s+/g, ' ').trim();
+
+    const combined = [voiceBaseText, voiceFinalText, voiceInterimText]
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 300);
+
+    dom.quickCaptureInput.value = combined;
+    state.detailsManuallyEdited = false;
+    state.aiHydratedDraft = false;
+    syncQuickCaptureDraft();
+  };
+
+  recognition.onerror = (event) => {
+    const code = event?.error || '';
+    if (code === 'aborted') {
+      return;
+    }
+
+    if (code === 'not-allowed' || code === 'service-not-allowed') {
+      openMicPermissionHelperTab();
+      showFormFeedback('Allow microphone access in the opened tab, then tap Record.', true);
+    } else if (code === 'no-speech') {
+      showFormFeedback('No speech detected — tap Record when ready, or type below.', false);
+    } else if (code === 'audio-capture') {
+      showFormFeedback('No microphone detected. Check your input device.', true);
+    } else if (code === 'network') {
+      showFormFeedback(
+        'Live speech service is offline — any captured words are kept below for editing.',
+        true
+      );
+    } else {
+      showFormFeedback('Voice capture paused — you can edit your note below.', true);
+    }
+
+    stopVoiceRecording({ skipAIRefine: false });
+  };
+
+  recognition.onend = () => {
+    // Handled cleanly if Chrome ends recognition unexpectedly while recording
+    if (activeRecognition === recognition && state.isRecordingVoice) {
+      stopVoiceRecording({ skipAIRefine: false });
+    }
+  };
+
+  voiceTickerInterval = setInterval(() => {
+    const elapsed = Date.now() - voiceStartedAt;
+    const pct = Math.min(100, (elapsed / VOICE_MAX_DURATION_MS) * 100);
+    dom.voiceStatusText.textContent = `Listening · ${formatSecondsMMSS(elapsed)} / 1:00`;
+    dom.voiceTimerFill.style.width = `${pct.toFixed(1)}%`;
+  }, 250);
+
+  voiceAutoStopTimer = setTimeout(() => {
+    stopVoiceRecording({ hitTimeCap: true });
+  }, VOICE_MAX_DURATION_MS);
+
+  try {
+    recognition.start();
+  } catch {
+    clearInterval(voiceTickerInterval);
+    clearTimeout(voiceAutoStopTimer);
+    activeRecognition = null;
+    state.isRecordingVoice = false;
+    renderVoiceModeUI();
+    showFormFeedback('Unable to start microphone. Try again or type below.', true);
+  }
+}
+
+/**
+ * Safeguard #4: Stops active `SpeechRecognition`, waits for `onend` (with a 900ms
+ * safety timeout) to flush trailing interim speech, and structures the transcript
+ * through `routeSingleCapture()`.
+ *
+ * @param {{ hitTimeCap?: boolean, skipAIRefine?: boolean }} [opts]
+ */
+async function stopVoiceRecording({ hitTimeCap = false, skipAIRefine = false } = {}) {
+  if (voiceAutoStopTimer) {
+    clearTimeout(voiceAutoStopTimer);
+    voiceAutoStopTimer = null;
+  }
+  if (voiceTickerInterval) {
+    clearInterval(voiceTickerInterval);
+    voiceTickerInterval = null;
+  }
+
+  const rec = activeRecognition;
+  activeRecognition = null;
+  state.isRecordingVoice = false;
+
+  if (rec) {
+    state.isFlushingVoice = true;
+    dom.voiceStatusText.textContent = 'Finishing transcript...';
+    renderVoiceModeUI();
+
+    await new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      const timer = setTimeout(done, VOICE_FLUSH_TIMEOUT_MS);
+      rec.addEventListener(
+        'end',
+        () => {
+          clearTimeout(timer);
+          done();
+        },
+        { once: true }
+      );
+      try {
+        rec.stop();
+      } catch {
+        clearTimeout(timer);
+        done();
+      }
+    });
+  }
+
+  // Ensure any trailing interim words are preserved if onend fired without finalization
+  const fallbackCombined = [voiceBaseText, voiceFinalText, voiceInterimText]
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 300);
+
+  if (fallbackCombined.length > dom.quickCaptureInput.value.trim().length) {
+    dom.quickCaptureInput.value = fallbackCombined;
+    syncQuickCaptureDraft();
+  }
+
+  const finalTranscript = dom.quickCaptureInput.value.trim();
+  if (!skipAIRefine && finalTranscript.length >= 4) {
+    dom.voiceStatusText.textContent = 'Structuring reminder...';
+    try {
+      const { item, tierLabel } = await routeSingleCapture(finalTranscript, {
+        settings: state.settings,
+        allowDownloadGesture: false
+      });
+      if (item) {
+        applyStructuredItemToClipForm(item, { syncQuickInput: false });
+        showFormFeedback(
+          hitTimeCap
+            ? `Reached 1:00 limit · Refined with ${tierLabel}`
+            : `Transcribed · ${tierLabel}`
+        );
+      }
+    } catch {
+      // Keep deterministic parse already populated by syncQuickCaptureDraft()
+    }
+  } else if (hitTimeCap) {
+    showFormFeedback('Reached 1:00 voice limit.', false);
+  }
+
+  state.isFlushingVoice = false;
+  renderVoiceModeUI();
 }
 
 function setDetailsDrawerOpen(open) {
@@ -1400,12 +2091,15 @@ function renderDraftPreviewChips() {
     dom.fieldDueDate.value ||
     dom.fieldDueTime.value ||
     subtasksCount > 0 ||
-    dom.fieldNotes.value.trim()
+    dom.fieldNotes.value.trim() ||
+    state.activeCropSession
   );
 
   dom.clearDraftBtn.hidden = !hasAnyInput;
-  dom.smartFillBtn.hidden = rawQuick.length < 6;
-  updateClipConflictBanner(hasAnyInput);
+  dom.smartFillBtn.hidden = rawQuick.length < 6 || state.isRecordingVoice;
+  updateClipConflictBanner(
+    Boolean(rawQuick || dom.fieldTitle.value.trim() || dom.fieldDueDate.value || dom.fieldDueTime.value)
+  );
 
   if (!hasAnyInput) {
     dom.previewChips.hidden = true;
@@ -1441,8 +2135,11 @@ function renderDraftPreviewChips() {
     });
   }
 
-  if (dom.fieldLinkPage.checked && state.tabInfo.domain) {
-    chips.push({ text: state.tabInfo.domain, className: 'chip' });
+  const linkedDomain = dom.fieldLinkPage.checked
+    ? state.cropContext?.sourceDomain || state.tabInfo.domain
+    : null;
+  if (linkedDomain) {
+    chips.push({ text: linkedDomain, className: 'chip' });
   }
 
   const allTags = extractTags(
@@ -1500,18 +2197,34 @@ function syncQuickCaptureDraft() {
 
   if (!state.detailsManuallyEdited) {
     dom.fieldTitle.value = parsed.title;
-    dom.fieldType.value = parsed.item_type;
-    dom.fieldPriority.value = parsed.priority;
-    dom.fieldDueDate.value = parsed.due_date || '';
-    dom.fieldDueTime.value = parsed.due_time || '';
+    if (!state.aiHydratedDraft) {
+      dom.fieldType.value = parsed.item_type;
+      dom.fieldPriority.value = parsed.priority;
+      dom.fieldDueDate.value = parsed.due_date || '';
+      dom.fieldDueTime.value = parsed.due_time || '';
 
-    const tagText = (parsed.tags || []).map((t) => `#${t}`).join(' ');
-    dom.fieldNotes.value = [parsed.description, tagText].filter(Boolean).join(' ');
-    state.draftConfidence = parsed.confidence;
+      const tagText = (parsed.tags || []).map((t) => `#${t}`).join(' ');
+      dom.fieldNotes.value = [parsed.description, tagText].filter(Boolean).join(' ');
+      state.draftConfidence = parsed.confidence;
+    } else {
+      // Preserve AI-extracted schedule/subtasks when user tweaks title in quick input,
+      // updating date/time/priority only if explicitly typed in the edited phrase.
+      if (parsed.due_date) {
+        dom.fieldDueDate.value = parsed.due_date;
+      }
+      if (parsed.due_time) {
+        dom.fieldDueTime.value = parsed.due_time;
+      }
+      if (parsed.priority === 'high') {
+        dom.fieldPriority.value = 'high';
+      }
+    }
   }
 
-  state.draftTags = parsed.tags || [];
-  state.draftSourceQuote = parsed.source_quote || null;
+  state.draftTags = parsed.tags?.length ? parsed.tags : state.draftTags;
+  if (!state.cropContext?.sourceQuote) {
+    state.draftSourceQuote = parsed.source_quote || null;
+  }
   dom.formFeedback.hidden = true;
   renderDraftPreviewChips();
 }
@@ -1574,9 +2287,15 @@ function resetCaptureForm() {
   dom.fieldLinkPage.checked = false;
 
   state.detailsManuallyEdited = false;
+  state.aiHydratedDraft = false;
   state.draftConfidence = 1.0;
   state.draftTags = [];
   state.draftSourceQuote = null;
+  state.draftFromVoice = false;
+
+  if (state.activeCropSession || state.cropContext) {
+    clearCropSessionState();
+  }
 
   dom.previewChips.replaceChildren();
   dom.previewChips.hidden = true;
@@ -1585,6 +2304,10 @@ function resetCaptureForm() {
   dom.clearDraftBtn.hidden = true;
   dom.formFeedback.hidden = true;
   setDetailsDrawerOpen(false);
+
+  if (state.clipMode === 'voice') {
+    renderVoiceModeUI();
+  }
 }
 
 /* ==========================================================================
@@ -1592,12 +2315,39 @@ function resetCaptureForm() {
    ========================================================================== */
 
 /**
- * Builds a single XSS-safe squircle item card with optional Conflict Radar badge.
+ * Creates a crisp SVG trash icon using pure DOM nodes (`0` `innerHTML`).
  *
- * @param {Record<string, any>} item
- * @param {ReturnType<typeof evaluateCandidateConflicts> | null} [conflictInfo]
- * @returns {HTMLElement}
+ * @returns {SVGSVGElement}
  */
+function createTrashIconSvg() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.9');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const poly = document.createElementNS(ns, 'polyline');
+  poly.setAttribute('points', '3 6 5 6 21 6');
+  svg.appendChild(poly);
+
+  for (const d of [
+    'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6',
+    'M10 11v6',
+    'M14 11v6',
+    'M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2'
+  ]) {
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+  }
+  return svg;
+}
 function createItemCardElement(item, conflictInfo = null) {
   const isDone = item.status === 'done';
   const hasHardConflict = Boolean(!isDone && conflictInfo?.hasScheduleConflict);
@@ -1727,15 +2477,7 @@ function createItemCardElement(item, conflictInfo = null) {
   deleteBtn.dataset.id = item.id;
   deleteBtn.title = 'Delete';
   deleteBtn.setAttribute('aria-label', `Delete "${item.title}"`);
-  deleteBtn.innerHTML = `
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <polyline points="3 6 5 6 21 6"></polyline>
-      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
-      <path d="M10 11v6"></path>
-      <path d="M14 11v6"></path>
-      <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
-    </svg>
-  `;
+  deleteBtn.appendChild(createTrashIconSvg());
 
   card.append(checkbox, body, deleteBtn);
   return card;
@@ -2010,13 +2752,17 @@ async function refreshItemsFromDB() {
 async function handleFormSubmit(event) {
   event.preventDefault();
 
+  if (state.isRecordingVoice) {
+    await stopVoiceRecording({ skipAIRefine: false });
+  }
+
   if (!dom.fieldTitle.value.trim() && dom.quickCaptureInput.value.trim()) {
     syncQuickCaptureDraft();
   }
 
   const title = dom.fieldTitle.value.trim();
   if (!title) {
-    showFormFeedback('Type a reminder first before saving.', true);
+    showFormFeedback('Type or capture a reminder first before saving.', true);
     if (state.detailsOpen) {
       dom.fieldTitle.focus();
     } else {
@@ -2033,15 +2779,35 @@ async function handleFormSubmit(event) {
   );
   const cleanDescription = cleanUserNotes(rawNotes);
 
-  const linkToActivePage = Boolean(
-    dom.fieldLinkPage.checked && !state.tabInfo.restricted && state.tabInfo.url
-  );
-  const sourceUrl = linkToActivePage ? stripTextDirective(state.tabInfo.url) : null;
-  const sourceDomain = linkToActivePage ? normalizeDomain(state.tabInfo.url) : null;
+  const isScreenshotCapture = Boolean(state.activeCropSession || state.clipMode === 'screenshot');
+  const captureType = isScreenshotCapture
+    ? 'screenshot'
+    : state.clipMode === 'voice' || state.draftFromVoice
+      ? 'voice'
+      : 'text';
+
+  let sourceUrl = null;
+  let sourceDomain = null;
+  let sourceQuote = state.draftSourceQuote;
+  let deepLink = null;
+
+  if (dom.fieldLinkPage.checked) {
+    if (state.cropContext?.sourceUrl) {
+      sourceUrl = state.cropContext.sourceUrl;
+      sourceDomain = state.cropContext.sourceDomain || normalizeDomain(sourceUrl);
+      sourceQuote = state.cropContext.sourceQuote || sourceQuote;
+      deepLink =
+        state.cropContext.deepLink ||
+        (sourceUrl && sourceQuote ? buildTextFragmentUrl(sourceUrl, sourceQuote) : null);
+    } else if (!state.tabInfo.restricted && state.tabInfo.url) {
+      sourceUrl = stripTextDirective(state.tabInfo.url);
+      sourceDomain = normalizeDomain(state.tabInfo.url);
+    }
+  }
 
   try {
     await addItem({
-      capture_type: 'text',
+      capture_type: captureType,
       item_type: dom.fieldType.value,
       title,
       description: cleanDescription,
@@ -2052,12 +2818,13 @@ async function handleFormSubmit(event) {
       tags,
       source_url: sourceUrl,
       source_domain: sourceDomain,
-      source_quote: state.draftSourceQuote,
-      deep_link: null,
+      source_quote: sourceQuote,
+      deep_link: deepLink,
       confidence: state.detailsManuallyEdited ? 1.0 : state.draftConfidence,
       status: 'open'
     });
 
+    await clearCropSessionState();
     notifyBadgesChanged();
     resetCaptureForm();
     await refreshItemsFromDB();
@@ -2233,6 +3000,33 @@ function bindEvents() {
     dom.quickCaptureInput.focus();
   });
 
+  // Clip mode pills + Screenshot & Voice controls
+  dom.clipModeStrip.addEventListener('click', (event) => {
+    const pill =
+      event.target instanceof Element ? event.target.closest('.mode-pill[data-clip-mode]') : null;
+    if (pill && pill.dataset.clipMode) {
+      setClipMode(/** @type {'text' | 'screenshot' | 'voice'} */ (pill.dataset.clipMode));
+    }
+  });
+
+  dom.startCropBtn.addEventListener('click', handleStartCropClick);
+  dom.recaptureCropBtn.addEventListener('click', handleStartCropClick);
+  dom.discardCropBtn.addEventListener('click', async () => {
+    await clearCropSessionState();
+    resetCaptureForm();
+  });
+  dom.analyzeCropBtn.addEventListener('click', () => {
+    analyzeActiveCropSession({ allowDownloadGesture: true });
+  });
+
+  dom.voiceRecordBtn.addEventListener('click', () => {
+    if (state.isRecordingVoice) {
+      stopVoiceRecording({ skipAIRefine: false });
+    } else {
+      startVoiceRecording();
+    }
+  });
+
   // Clip quick capture, Smart Fill & details
   dom.quickCaptureInput.addEventListener('input', syncQuickCaptureDraft);
   dom.quickCaptureInput.addEventListener('keydown', (event) => {
@@ -2251,7 +3045,11 @@ function bindEvents() {
     }
   });
 
-  dom.clearDraftBtn.addEventListener('click', () => {
+  dom.clearDraftBtn.addEventListener('click', async () => {
+    if (state.isRecordingVoice) {
+      await stopVoiceRecording({ skipAIRefine: true });
+    }
+    await clearCropSessionState();
     resetCaptureForm();
     dom.quickCaptureInput.focus();
   });
@@ -2326,8 +3124,28 @@ async function initPopup() {
     await syncBasicActiveTabContext();
     await refreshItemsFromDB();
 
-    const savedSession = await readScanSession();
-    if (savedSession?.status === 'review' && Array.isArray(savedSession.drafts) && savedSession.drafts.length > 0) {
+    const [cropSession, savedSession] = await Promise.all([
+      readCropSession(),
+      readScanSession()
+    ]);
+
+    if (cropSession?.croppedDataUrl) {
+      if (
+        savedSession?.status === 'review' &&
+        Array.isArray(savedSession.drafts) &&
+        savedSession.drafts.length > 0
+      ) {
+        state.scanDrafts = savedSession.drafts;
+        state.scanTierLabel = savedSession.tierLabel || '';
+        state.scanSourceDomain = savedSession.sourceDomain || null;
+        renderBatchReviewSection();
+      }
+      await hydrateCropSession(cropSession);
+    } else if (
+      savedSession?.status === 'review' &&
+      Array.isArray(savedSession.drafts) &&
+      savedSession.drafts.length > 0
+    ) {
       state.scanDrafts = savedSession.drafts;
       state.scanTierLabel = savedSession.tierLabel || '';
       state.scanSourceDomain = savedSession.sourceDomain || null;
