@@ -83,6 +83,60 @@ export const EXTRACTION_SCHEMA = Object.freeze({
 
 const OUTPUT_TOKEN_HEADROOM = 1400;
 const DEFAULT_CONTEXT_WINDOW = 9000;
+const BYOK_FETCH_TIMEOUT_MS = 18000;
+
+/**
+ * Executes a `fetch()` call bounded by `timeoutMs`, cleanly merging an optional
+ * caller `AbortSignal` without leaking event listeners or hanging sockets.
+ *
+ * @param {string} url
+ * @param {RequestInit} [init]
+ * @param {number} [timeoutMs]
+ * @returns {Promise<Response>}
+ */
+export async function fetchBYOKWithTimeout(url, init = {}, timeoutMs = BYOK_FETCH_TIMEOUT_MS) {
+  const callerSignal = init.signal;
+  if (callerSignal?.aborted) {
+    throw callerSignal.reason || new DOMException('Aborted', 'AbortError');
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onCallerAbort = () => {
+    controller.abort(callerSignal.reason);
+  };
+
+  if (callerSignal) {
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  const timerId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal
+    });
+  } catch (err) {
+    if (timedOut && !callerSignal?.aborted) {
+      const timeoutErr = new Error(
+        `BYOK endpoint timed out after ${Math.round(timeoutMs / 1000)}s.`
+      );
+      timeoutErr.name = 'TimeoutError';
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
+    if (callerSignal) {
+      callerSignal.removeEventListener('abort', onCallerAbort);
+    }
+  }
+}
 
 /**
  * Checks whether an error represents an intentional user cancellation via `AbortController`.
@@ -735,7 +789,7 @@ async function runTier2BYOK(params) {
     };
   }
 
-  const response = await fetch(fetchUrl, fetchOptions);
+  const response = await fetchBYOKWithTimeout(fetchUrl, fetchOptions, BYOK_FETCH_TIMEOUT_MS);
   if (!response.ok) {
     throw new Error(`BYOK endpoint returned HTTP ${response.status}`);
   }
@@ -1479,7 +1533,7 @@ async function runTier2VisionBYOK(params) {
     };
   }
 
-  const response = await fetch(fetchUrl, fetchOptions);
+  const response = await fetchBYOKWithTimeout(fetchUrl, fetchOptions, BYOK_FETCH_TIMEOUT_MS);
   if (!response.ok) {
     throw new Error(`BYOK vision endpoint returned HTTP ${response.status}`);
   }

@@ -13,7 +13,7 @@
  * - Strictly never auto-retries `4xx` auth/validation errors.
  */
 
-import { getAllSyncQueueEntries, getItem, openDB, STORES, updateItem } from './db.js';
+import { getAllSyncQueueEntries, getItem, openTransaction, STORES, updateItem } from './db.js';
 import { syncItemToGoogleCalendar } from './google_calendar.js';
 import { syncItemToTodoist } from './todoist.js';
 
@@ -74,6 +74,25 @@ export function getNextBackoffDelayMs(retryCount) {
 }
 
 /**
+ * Computes the effective retry delay in milliseconds, honoring any server-supplied
+ * HTTP `429` / `503` `Retry-After` floor while still capping at 1 hour.
+ *
+ * @param {number} retryCount
+ * @param {number | null | undefined} [retryAfterMs]
+ * @returns {number | null}
+ */
+export function resolveRetryDelayMs(retryCount, retryAfterMs = null) {
+  const baseDelayMs = getNextBackoffDelayMs(retryCount);
+  if (baseDelayMs === null) {
+    return null;
+  }
+  if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    return Math.min(3600000, Math.max(baseDelayMs, Math.ceil(retryAfterMs)));
+  }
+  return baseDelayMs;
+}
+
+/**
  * Computes the clamped `delayInMinutes` passed to `chrome.alarms.create` (Safeguard #2: >= 0.5).
  *
  * @param {number} delayMs
@@ -91,9 +110,8 @@ export function computeClampedAlarmDelayMinutes(delayMs) {
  * @returns {Promise<Record<string, any>>}
  */
 async function putSyncQueueEntry(entry) {
-  const db = await openDB();
+  const tx = await openTransaction(STORES.SYNC_QUEUE, 'readwrite');
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORES.SYNC_QUEUE, 'readwrite');
     tx.objectStore(STORES.SYNC_QUEUE).put(entry);
 
     tx.oncomplete = () => resolve(entry);
@@ -108,9 +126,8 @@ async function putSyncQueueEntry(entry) {
  * @returns {Promise<void>}
  */
 async function deleteSyncQueueEntry(id) {
-  const db = await openDB();
+  const tx = await openTransaction(STORES.SYNC_QUEUE, 'readwrite');
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORES.SYNC_QUEUE, 'readwrite');
     tx.objectStore(STORES.SYNC_QUEUE).delete(id);
 
     tx.oncomplete = () => resolve();
@@ -275,7 +292,9 @@ async function executeSingleSyncJob(job) {
   } catch (err) {
     const message = err?.message || 'Sync failed.';
     const retryable = isRetryableSyncError(err);
-    const delayMs = retryable ? getNextBackoffDelayMs(job.retry_count) : null;
+    const delayMs = retryable
+      ? resolveRetryDelayMs(job.retry_count, err?.retryAfterMs)
+      : null;
 
     if (retryable && delayMs !== null) {
       await putSyncQueueEntry({

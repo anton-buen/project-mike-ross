@@ -248,6 +248,31 @@ export function openDB() {
 }
 
 /**
+ * Opens an `IDBTransaction` on `MikeRossDB`, automatically resetting `dbPromise`
+ * and re-opening a fresh handle if the cached `IDBDatabase` connection was closed
+ * unexpectedly by the browser.
+ *
+ * @param {string | string[]} storeNames
+ * @param {IDBTransactionMode} [mode]
+ * @returns {Promise<IDBTransaction>}
+ */
+export async function openTransaction(storeNames, mode = 'readonly') {
+  let db = await openDB();
+  try {
+    return db.transaction(storeNames, mode);
+  } catch {
+    dbPromise = null;
+    try {
+      db.close();
+    } catch {
+      // Ignore already-closed connection handle
+    }
+    db = await openDB();
+    return db.transaction(storeNames, mode);
+  }
+}
+
+/**
  * Normalizes and validates an item object against the Section 4.1 schema.
  *
  * @param { Partial<Record<string, any>> } input
@@ -423,10 +448,9 @@ export function sortItems(items) {
  */
 export async function addItem(draft) {
   const record = normalizeItemRecord(draft, null);
-  const db = await openDB();
+  const tx = await openTransaction(STORES.ITEMS, 'readwrite');
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORES.ITEMS, 'readwrite');
     const store = tx.objectStore(STORES.ITEMS);
     store.add(record);
 
@@ -447,10 +471,9 @@ export async function addItemsBatch(drafts) {
     return [];
   }
   const records = drafts.map((draft) => normalizeItemRecord(draft, null));
-  const db = await openDB();
+  const tx = await openTransaction(STORES.ITEMS, 'readwrite');
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORES.ITEMS, 'readwrite');
     const store = tx.objectStore(STORES.ITEMS);
 
     for (const record of records) {
@@ -473,10 +496,9 @@ export async function getItem(id) {
   if (!id || typeof id !== 'string') {
     return null;
   }
-  const db = await openDB();
+  const tx = await openTransaction(STORES.ITEMS, 'readonly');
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORES.ITEMS, 'readonly');
     const request = tx.objectStore(STORES.ITEMS).get(id);
 
     request.onsuccess = () => resolve(request.result || null);
@@ -492,10 +514,9 @@ export async function getItem(id) {
  * @returns {Promise<Array<Record<string, any>>>}
  */
 export async function getAllItems(filter = {}) {
-  const db = await openDB();
+  const tx = await openTransaction(STORES.ITEMS, 'readonly');
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORES.ITEMS, 'readonly');
     const store = tx.objectStore(STORES.ITEMS);
 
     let request;
@@ -523,10 +544,9 @@ export async function getOpenItemsByDueDate(dueDate) {
     return [];
   }
   const cleanDate = dueDate.trim();
-  const db = await openDB();
+  const tx = await openTransaction(STORES.ITEMS, 'readonly');
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORES.ITEMS, 'readonly');
     const index = tx.objectStore(STORES.ITEMS).index('by_due_date');
     const request = index.getAll(IDBKeyRange.only(cleanDate));
 
@@ -620,10 +640,9 @@ export async function getOpenItemsForContext(tabUrl) {
     };
   }
 
-  const db = await openDB();
+  const tx = await openTransaction(STORES.ITEMS, 'readonly');
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORES.ITEMS, 'readonly');
     const store = tx.objectStore(STORES.ITEMS);
     const domainIndex = store.index('by_domain');
 
@@ -671,10 +690,9 @@ export async function updateItem(id, updates) {
   if (!id || typeof id !== 'string') {
     throw new Error('Valid item id is required for updateItem.');
   }
-  const db = await openDB();
+  const tx = await openTransaction(STORES.ITEMS, 'readwrite');
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORES.ITEMS, 'readwrite');
     const store = tx.objectStore(STORES.ITEMS);
     const getReq = store.get(id);
     let updatedRecord = null;
@@ -717,10 +735,9 @@ export async function deleteItem(id) {
   if (!id || typeof id !== 'string') {
     throw new Error('Valid item id is required for deleteItem.');
   }
-  const db = await openDB();
+  const tx = await openTransaction([STORES.ITEMS, STORES.SYNC_QUEUE], 'readwrite');
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORES.ITEMS, STORES.SYNC_QUEUE], 'readwrite');
     tx.objectStore(STORES.ITEMS).delete(id);
 
     const syncStore = tx.objectStore(STORES.SYNC_QUEUE);
@@ -747,10 +764,9 @@ export async function deleteItem(id) {
  * @returns {Promise<Array<Record<string, any>>>}
  */
 export async function getAllSyncQueueEntries() {
-  const db = await openDB();
+  const tx = await openTransaction(STORES.SYNC_QUEUE, 'readonly');
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORES.SYNC_QUEUE, 'readonly');
     const req = tx.objectStore(STORES.SYNC_QUEUE).getAll();
 
     req.onsuccess = () => resolve(req.result || []);
@@ -781,10 +797,9 @@ export async function runStaleItemsMaintenance(options = {}) {
   const nowMs = (options.now instanceof Date ? options.now : new Date()).getTime();
   const cutoffMs = nowMs - maxAgeDays * 86400000;
 
-  const db = await openDB();
+  const tx = await openTransaction([STORES.ITEMS, STORES.SYNC_QUEUE], 'readwrite');
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORES.ITEMS, STORES.SYNC_QUEUE], 'readwrite');
     const itemsStore = tx.objectStore(STORES.ITEMS);
     const syncStore = tx.objectStore(STORES.SYNC_QUEUE);
 
@@ -894,10 +909,9 @@ export async function buildSanitizedExportPayload() {
  * @returns {Promise<void>}
  */
 export async function wipeAllIndexedDBStores() {
-  const db = await openDB();
+  const tx = await openTransaction([STORES.ITEMS, STORES.SYNC_QUEUE], 'readwrite');
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORES.ITEMS, STORES.SYNC_QUEUE], 'readwrite');
     tx.objectStore(STORES.ITEMS).clear();
     tx.objectStore(STORES.SYNC_QUEUE).clear();
 

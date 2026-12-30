@@ -3,6 +3,8 @@
   "name": "Ross — Page Tasks & Deadline Helper",
   "short_name": "Ross",
   "version": "3.0.0",
+  "minimum_chrome_version": "120",
+  "homepage_url": "https://github.com/anton-buen/project-mike-ross",
   "description": "Turn webpages, screenshots, and voice notes into organized tasks and deadlines—100% private in your browser.",
   "icons": {
     "16": "icons/icon16.png",

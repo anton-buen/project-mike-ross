@@ -22,7 +22,19 @@
   globalThis.__MIKE_ROSS_CROP_TOOL_LOADED__ = true;
 
   const MIN_CROP_SIZE_PX = 14;
+  const MAX_VISITED_TEXT_NODES = 3500;
+  const MAX_INTERSECTING_CHARS = 1500;
+  const PAINT_FALLBACK_TIMEOUT_MS = 120;
+  const CAPTURE_MESSAGE_TIMEOUT_MS = 10000;
   let activeCleanup = null;
+
+  /**
+   * Emergency fallback that strips host scroll-lock classes and overlay DOM nodes.
+   */
+  function forceRestoreHostPageStyles() {
+    document.documentElement?.classList.remove('mike-ross-cropping');
+    document.getElementById('mike-ross-crop-root')?.remove();
+  }
 
   /**
    * Collapses whitespace while keeping original casing intact.
@@ -69,6 +81,7 @@
     const lines = [];
     const seen = new Set();
     let totalChars = 0;
+    let visitedNodes = 0;
 
     if (!document.body) {
       return { intersectingText: '', verbatimQuote: null };
@@ -76,6 +89,10 @@
 
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
+        visitedNodes += 1;
+        if (visitedNodes > MAX_VISITED_TEXT_NODES) {
+          return NodeFilter.FILTER_REJECT;
+        }
         const parent = node.parentElement;
         if (!parent) {
           return NodeFilter.FILTER_REJECT;
@@ -85,6 +102,14 @@
         }
         const text = collapseWhitespace(node.nodeValue || '');
         if (text.length < 3) {
+          return NodeFilter.FILTER_SKIP;
+        }
+        const parentRect = parent.getBoundingClientRect();
+        if (
+          parentRect.width <= 0 ||
+          parentRect.height <= 0 ||
+          !rectsIntersect(targetBox, parentRect)
+        ) {
           return NodeFilter.FILTER_SKIP;
         }
         const style = window.getComputedStyle(parent);
@@ -97,21 +122,26 @@
 
     const range = document.createRange();
     let current = walker.nextNode();
-    while (current && totalChars < 1500) {
+    while (
+      current &&
+      totalChars < MAX_INTERSECTING_CHARS &&
+      visitedNodes <= MAX_VISITED_TEXT_NODES
+    ) {
       range.selectNodeContents(current);
       const rect = range.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0 && rectsIntersect(targetBox, rect)) {
         const clean = collapseWhitespace(current.nodeValue || '');
         if (clean && !seen.has(clean)) {
           seen.add(clean);
-          lines.push(clean);
-          totalChars += clean.length + 1;
+          const clipped = clean.slice(0, 400);
+          lines.push(clipped);
+          totalChars += clipped.length + 1;
         }
       }
       current = walker.nextNode();
     }
 
-    const intersectingText = lines.join('\n').slice(0, 1500);
+    const intersectingText = lines.join('\n').slice(0, MAX_INTERSECTING_CHARS);
     const firstMeaningful = lines.find((line) => line.length >= 8) || null;
     const verbatimQuote = firstMeaningful
       ? firstMeaningful.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim().slice(0, 115)
@@ -128,11 +158,59 @@
    */
   function waitForCleanCompositorPaint() {
     return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+      const fallbackTimer = setTimeout(finish, PAINT_FALLBACK_TIMEOUT_MS);
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-          setTimeout(resolve, 28);
+          setTimeout(() => {
+            clearTimeout(fallbackTimer);
+            finish();
+          }, 28);
         });
       });
+    });
+  }
+
+  /**
+   * Sends a message to `background.js` with a bounded timeout so injected CSS
+   * is always unloaded even if the service worker restarts or times out.
+   *
+   * @param {Record<string, any>} payload
+   * @param {number} timeoutMs
+   * @returns {Promise<any>}
+   */
+  function sendRuntimeMessageWithTimeout(payload, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (!done) {
+          done = true;
+          reject(new Error('Crop capture timed out.'));
+        }
+      }, timeoutMs);
+
+      chrome.runtime
+        .sendMessage(payload)
+        .then((res) => {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            resolve(res);
+          }
+        })
+        .catch((err) => {
+          if (!done) {
+            done = true;
+            clearTimeout(timer);
+            reject(err);
+          }
+        });
     });
   }
 
@@ -160,195 +238,242 @@
   }
 
   /**
-   * Mounts a fresh interactive region-selection overlay.
+   * Mounts a fresh interactive region-selection overlay with guaranteed `teardown()`
+   * across Escape, tiny-drag cancel, message error, timeout, and unexpected exceptions.
    */
   function startCropOverlay() {
     if (typeof activeCleanup === 'function') {
       activeCleanup(true);
     }
 
-    document.documentElement.classList.add('mike-ross-cropping');
+    try {
+      const root = document.createElement('div');
+      root.id = 'mike-ross-crop-root';
+      root.setAttribute('role', 'dialog');
+      root.setAttribute('aria-label', 'Select webpage area to capture');
 
-    const root = document.createElement('div');
-    root.id = 'mike-ross-crop-root';
+      const backdrop = document.createElement('div');
+      backdrop.id = 'mike-ross-crop-backdrop';
 
-    const backdrop = document.createElement('div');
-    backdrop.id = 'mike-ross-crop-backdrop';
+      const box = document.createElement('div');
+      box.id = 'mike-ross-crop-box';
 
-    const box = document.createElement('div');
-    box.id = 'mike-ross-crop-box';
+      const pill = document.createElement('div');
+      pill.id = 'mike-ross-crop-pill';
 
-    const pill = document.createElement('div');
-    pill.id = 'mike-ross-crop-pill';
+      const pillLabel = document.createElement('span');
+      pillLabel.textContent = 'Drag across any task or date · Esc to cancel';
 
-    const pillLabel = document.createElement('span');
-    pillLabel.textContent = 'Drag across any task or date · Esc to cancel';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.id = 'mike-ross-crop-cancel';
+      cancelBtn.type = 'button';
+      cancelBtn.textContent = 'Cancel';
 
-    const cancelBtn = document.createElement('button');
-    cancelBtn.id = 'mike-ross-crop-cancel';
-    cancelBtn.type = 'button';
-    cancelBtn.textContent = 'Cancel';
+      pill.append(pillLabel, cancelBtn);
+      root.append(backdrop, box, pill);
 
-    pill.append(pillLabel, cancelBtn);
-    root.append(backdrop, box, pill);
-    document.documentElement.appendChild(root);
+      let dragging = false;
+      let tornDown = false;
+      let startX = 0;
+      let startY = 0;
+      let currentRect = null;
 
-    let dragging = false;
-    let startX = 0;
-    let startY = 0;
-    let currentRect = null;
-
-    const preventScroll = (event) => {
-      event.preventDefault();
-    };
-
-    const cleanupOverlayDOM = (unloadCssImmediately = true) => {
-      window.removeEventListener('keydown', handleKeyDown, true);
-      window.removeEventListener('wheel', preventScroll, { capture: true });
-      window.removeEventListener('touchmove', preventScroll, { capture: true });
-      document.documentElement.classList.remove('mike-ross-cropping');
-      root.remove();
-      activeCleanup = null;
-
-      if (unloadCssImmediately) {
-        chrome.runtime.sendMessage({ type: 'REMOVE_CROP_CSS' }).catch(() => {});
-      }
-    };
-
-    activeCleanup = cleanupOverlayDOM;
-
-    const handleKeyDown = (event) => {
-      if (event.key === 'Escape') {
+      const preventScroll = (event) => {
         event.preventDefault();
-        event.stopPropagation();
-        cleanupOverlayDOM(true);
-      }
-    };
+      };
 
-    cancelBtn.addEventListener('pointerdown', (event) => {
-      event.stopPropagation();
-    });
-    cancelBtn.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      cleanupOverlayDOM(true);
-    });
+      const handleKeyDown = (event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          teardown(true);
+        }
+      };
 
-    root.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0) {
-        return;
-      }
-      event.preventDefault();
-      dragging = true;
-      startX = event.clientX;
-      startY = event.clientY;
-      currentRect = { x: startX, y: startY, width: 0, height: 0 };
+      const handlePointerMove = (event) => {
+        if (!dragging) {
+          return;
+        }
+        event.preventDefault();
 
-      root.classList.add('is-dragging');
-      pill.style.display = 'none';
-      box.style.display = 'block';
-      box.style.left = `${startX}px`;
-      box.style.top = `${startY}px`;
-      box.style.width = '0px';
-      box.style.height = '0px';
+        const clampedX = Math.max(0, Math.min(window.innerWidth, event.clientX));
+        const clampedY = Math.max(0, Math.min(window.innerHeight, event.clientY));
 
-      try {
-        root.setPointerCapture(event.pointerId);
-      } catch {
-        // Ignore pointer capture errors on synthetic events
-      }
-    });
+        const left = Math.min(startX, clampedX);
+        const top = Math.min(startY, clampedY);
+        const width = Math.abs(clampedX - startX);
+        const height = Math.abs(clampedY - startY);
 
-    root.addEventListener('pointermove', (event) => {
-      if (!dragging) {
-        return;
-      }
-      event.preventDefault();
+        currentRect = { x: left, y: top, width, height };
+        box.style.left = `${left}px`;
+        box.style.top = `${top}px`;
+        box.style.width = `${width}px`;
+        box.style.height = `${height}px`;
+      };
 
-      const clampedX = Math.max(0, Math.min(window.innerWidth, event.clientX));
-      const clampedY = Math.max(0, Math.min(window.innerHeight, event.clientY));
+      const handlePointerCancel = () => {
+        teardown(true);
+      };
 
-      const left = Math.min(startX, clampedX);
-      const top = Math.min(startY, clampedY);
-      const width = Math.abs(clampedX - startX);
-      const height = Math.abs(clampedY - startY);
+      const handlePageHide = () => {
+        teardown(true);
+      };
 
-      currentRect = { x: left, y: top, width, height };
-      box.style.left = `${left}px`;
-      box.style.top = `${top}px`;
-      box.style.width = `${width}px`;
-      box.style.height = `${height}px`;
-    });
+      function teardown(unloadCssImmediately = true) {
+        if (tornDown) {
+          if (unloadCssImmediately) {
+            chrome.runtime.sendMessage({ type: 'REMOVE_CROP_CSS' }).catch(() => {});
+          }
+          return;
+        }
+        tornDown = true;
+        dragging = false;
 
-    const finishSelection = async (event) => {
-      if (!dragging) {
-        return;
-      }
-      dragging = false;
-      event.preventDefault();
+        window.removeEventListener('keydown', handleKeyDown, true);
+        window.removeEventListener('wheel', preventScroll, { capture: true });
+        window.removeEventListener('touchmove', preventScroll, { capture: true });
+        window.removeEventListener('pointermove', handlePointerMove, true);
+        window.removeEventListener('pointerup', finishSelection, true);
+        window.removeEventListener('pointercancel', handlePointerCancel, true);
+        window.removeEventListener('pagehide', handlePageHide);
 
-      const finalRect = currentRect;
-      if (
-        !finalRect ||
-        finalRect.width < MIN_CROP_SIZE_PX ||
-        finalRect.height < MIN_CROP_SIZE_PX
-      ) {
-        // Ignore accidental tiny clicks; reset overlay cleanly so user can drag again or cancel
-        root.classList.remove('is-dragging');
-        box.style.display = 'none';
-        pill.style.display = 'inline-flex';
-        return;
-      }
+        document.documentElement?.classList.remove('mike-ross-cropping');
+        root.remove();
+        if (activeCleanup === teardown) {
+          activeCleanup = null;
+        }
 
-      const viewportWidth = window.innerWidth;
-      const viewportHeight = window.innerHeight;
-      const dpr = window.devicePixelRatio || 1;
-      const pageUrl = window.location.href;
-      const domain = window.location.hostname;
-      const pageTitle = document.title || '';
-
-      // 1. Extract intersecting visible DOM text before removing overlay
-      const { intersectingText, verbatimQuote } = extractIntersectingRegionText(finalRect);
-
-      // 2. Remove overlay DOM immediately (keep CSS loaded briefly in case fallback toast is needed)
-      cleanupOverlayDOM(false);
-
-      // 3. Wait 2 rAF ticks + paint flush so the browser renders clean untinted pixels
-      await waitForCleanCompositorPaint();
-
-      // 4. Ask background.js to atomically captureVisibleTab + crop on OffscreenCanvas
-      try {
-        const response = await chrome.runtime.sendMessage({
-          type: 'CAPTURE_CROPPED_REGION',
-          rect: finalRect,
-          viewportWidth,
-          viewportHeight,
-          dpr,
-          intersectingText,
-          verbatimQuote,
-          pageUrl,
-          domain,
-          pageTitle
-        });
-
-        if (response?.ok && !response.popupOpened) {
-          showFallbackToastAndUnloadCSS('Region captured — click Ross in your toolbar to review');
-        } else {
+        if (unloadCssImmediately) {
           chrome.runtime.sendMessage({ type: 'REMOVE_CROP_CSS' }).catch(() => {});
         }
-      } catch {
-        chrome.runtime.sendMessage({ type: 'REMOVE_CROP_CSS' }).catch(() => {});
       }
-    };
 
-    root.addEventListener('pointerup', finishSelection);
-    root.addEventListener('pointercancel', () => {
-      cleanupOverlayDOM(true);
-    });
+      const finishSelection = async (event) => {
+        if (!dragging) {
+          return;
+        }
+        dragging = false;
+        event.preventDefault();
 
-    window.addEventListener('keydown', handleKeyDown, true);
-    window.addEventListener('wheel', preventScroll, { passive: false, capture: true });
-    window.addEventListener('touchmove', preventScroll, { passive: false, capture: true });
+        try {
+          const finalRect = currentRect;
+          if (
+            !finalRect ||
+            finalRect.width < MIN_CROP_SIZE_PX ||
+            finalRect.height < MIN_CROP_SIZE_PX
+          ) {
+            // Tiny click/drag cancels cleanly and immediately restores host-page scrolling
+            teardown(true);
+            return;
+          }
+
+          const viewportWidth = window.innerWidth;
+          const viewportHeight = window.innerHeight;
+          const dpr = window.devicePixelRatio || 1;
+          const pageUrl = window.location.href;
+          const domain = window.location.hostname;
+          const pageTitle = document.title || '';
+
+          // 1. Extract intersecting visible DOM text safely before removing overlay
+          let intersectingText = '';
+          let verbatimQuote = null;
+          try {
+            const extracted = extractIntersectingRegionText(finalRect);
+            intersectingText = extracted.intersectingText;
+            verbatimQuote = extracted.verbatimQuote;
+          } catch {
+            intersectingText = '';
+            verbatimQuote = null;
+          }
+
+          // 2. Tear down overlay & scroll-lock immediately (keep CSS briefly for fallback toast)
+          teardown(false);
+
+          // 3. Wait 2 rAF ticks + paint flush (bounded by 120ms fallback) for clean pixels
+          await waitForCleanCompositorPaint();
+
+          // 4. Ask background.js to captureVisibleTab + crop on OffscreenCanvas (bounded by 10s)
+          const response = await sendRuntimeMessageWithTimeout(
+            {
+              type: 'CAPTURE_CROPPED_REGION',
+              rect: finalRect,
+              viewportWidth,
+              viewportHeight,
+              dpr,
+              intersectingText,
+              verbatimQuote,
+              pageUrl,
+              domain,
+              pageTitle
+            },
+            CAPTURE_MESSAGE_TIMEOUT_MS
+          );
+
+          if (response?.ok && !response.popupOpened) {
+            showFallbackToastAndUnloadCSS('Region captured — click Ross in your toolbar to review');
+          } else {
+            chrome.runtime.sendMessage({ type: 'REMOVE_CROP_CSS' }).catch(() => {});
+          }
+        } catch {
+          teardown(true);
+        } finally {
+          if (document.documentElement?.classList.contains('mike-ross-cropping')) {
+            teardown(true);
+          }
+        }
+      };
+
+      activeCleanup = teardown;
+
+      cancelBtn.addEventListener('pointerdown', (event) => {
+        event.stopPropagation();
+      });
+      cancelBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        teardown(true);
+      });
+
+      root.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) {
+          return;
+        }
+        event.preventDefault();
+        dragging = true;
+        startX = event.clientX;
+        startY = event.clientY;
+        currentRect = { x: startX, y: startY, width: 0, height: 0 };
+
+        root.classList.add('is-dragging');
+        pill.style.display = 'none';
+        box.style.display = 'block';
+        box.style.left = `${startX}px`;
+        box.style.top = `${startY}px`;
+        box.style.width = '0px';
+        box.style.height = '0px';
+
+        try {
+          root.setPointerCapture(event.pointerId);
+        } catch {
+          // Window-level pointer listeners still guarantee completion/cleanup
+        }
+      });
+
+      document.documentElement.classList.add('mike-ross-cropping');
+      document.documentElement.appendChild(root);
+
+      window.addEventListener('keydown', handleKeyDown, true);
+      window.addEventListener('wheel', preventScroll, { passive: false, capture: true });
+      window.addEventListener('touchmove', preventScroll, { passive: false, capture: true });
+      window.addEventListener('pointermove', handlePointerMove, true);
+      window.addEventListener('pointerup', finishSelection, true);
+      window.addEventListener('pointercancel', handlePointerCancel, true);
+      window.addEventListener('pagehide', handlePageHide);
+    } catch {
+      forceRestoreHostPageStyles();
+      activeCleanup = null;
+      chrome.runtime.sendMessage({ type: 'REMOVE_CROP_CSS' }).catch(() => {});
+    }
   }
 
   function isOverlayMounted() {
@@ -391,9 +516,9 @@
       if (typeof activeCleanup === 'function') {
         activeCleanup(true);
       } else {
-        document.documentElement.classList.remove('mike-ross-cropping');
-        document.getElementById('mike-ross-crop-root')?.remove();
+        forceRestoreHostPageStyles();
       }
+      document.getElementById('mike-ross-crop-toast')?.remove();
       sendResponse({ ok: true, active: false });
       return false;
     }

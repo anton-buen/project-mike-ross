@@ -71,6 +71,8 @@ const CLIP_CROP_SESSION_KEY = 'clip_crop_session';
 const VOICE_MAX_DURATION_MS = 60000;
 const VOICE_FLUSH_TIMEOUT_MS = 900;
 const AI_CLEANUP_TIMEOUT_MS = 3500;
+const MAX_QUICK_CAPTURE_CHARS = 500;
+const MAX_SUBTASKS_CHARS = 1000;
 
 const state = {
   uiMode: 'omnibox',
@@ -173,6 +175,8 @@ let voiceInterimText = '';
 let draftGeneration = 0;
 
 const dom = {
+  srAnnouncer: document.getElementById('sr-announcer'),
+
   // Header & Mode controls
   omniboxSearchToggle: document.getElementById('omnibox-search-toggle'),
   toggleUiMode: document.getElementById('toggle-ui-mode'),
@@ -369,6 +373,23 @@ function focusPrimaryComposerInput() {
 }
 
 /**
+ * Announces non-visual async status changes politely to assistive technologies.
+ *
+ * @param {string} message
+ */
+function announcePolite(message) {
+  if (!dom.srAnnouncer || !message) {
+    return;
+  }
+  dom.srAnnouncer.textContent = '';
+  requestAnimationFrame(() => {
+    if (dom.srAnnouncer) {
+      dom.srAnnouncer.textContent = message;
+    }
+  });
+}
+
+/**
  * Parses a `"YYYY-MM-DD"` string into a local midnight Date.
  *
  * @param {string} isoDate
@@ -487,31 +508,33 @@ function openVerifiedDeepLink(targetUrl) {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return;
     }
-    chrome.tabs.create({ url: parsed.toString(), active: true });
+    chrome.tabs.create({ url: parsed.toString(), active: true }).catch(() => {});
   } catch {
     // Ignore malformed URLs safely
   }
 }
 
 /**
- * Triggers a clean browser file download from a `Blob` and revokes the Object URL.
+ * Triggers a clean browser file download from a `Blob` and guarantees Object URL revocation.
  *
  * @param {Blob} blob
  * @param {string} filename
  */
 function triggerBlobDownload(blob, filename) {
   const objectUrl = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = objectUrl;
-  anchor.download = filename;
-  anchor.style.display = 'none';
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-
-  setTimeout(() => {
-    URL.revokeObjectURL(objectUrl);
-  }, 1200);
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  } finally {
+    setTimeout(() => {
+      URL.revokeObjectURL(objectUrl);
+    }, 1200);
+  }
 }
 
 /**
@@ -775,7 +798,7 @@ async function refreshShortcutsUI() {
 
 function handleOpenShortcutsPage() {
   try {
-    chrome.tabs.create({ url: 'chrome://extensions/shortcuts', active: true });
+    chrome.tabs.create({ url: 'chrome://extensions/shortcuts', active: true }).catch(() => {});
   } catch {
     // Ignore if blocked by environment
   }
@@ -859,7 +882,7 @@ function handleSaveBYOKClick() {
     byok_api_key: apiKey
   };
   state.settings = nextSettings;
-  chrome.storage.local.set({ settings: nextSettings });
+  chrome.storage.local.set({ settings: nextSettings }).catch(() => {});
 
   if (enabled && parsedEndpoint && chrome.permissions?.request) {
     chrome.permissions
@@ -1007,7 +1030,7 @@ function handleConnectGoogleClick() {
     google_client_id: clientId
   };
   state.settings = nextSettings;
-  chrome.storage.local.set({ settings: nextSettings });
+  chrome.storage.local.set({ settings: nextSettings }).catch(() => {});
 
   if (!chrome.permissions?.request) {
     return;
@@ -1054,14 +1077,16 @@ function handleSaveTodoistTokenClick() {
     return;
   }
 
-  chrome.storage.local.set({
-    [TODOIST_AUTH_STORAGE_KEY]: {
-      mode: 'token',
-      access_token: token,
-      token_type: 'Bearer',
-      connected_at: new Date().toISOString()
-    }
-  });
+  chrome.storage.local
+    .set({
+      [TODOIST_AUTH_STORAGE_KEY]: {
+        mode: 'token',
+        access_token: token,
+        token_type: 'Bearer',
+        connected_at: new Date().toISOString()
+      }
+    })
+    .catch(() => {});
 
   if (!chrome.permissions?.request) {
     return;
@@ -1106,7 +1131,7 @@ function handleConnectTodoistOAuthClick() {
     todoist_client_id: clientId
   };
   state.settings = nextSettings;
-  chrome.storage.local.set({ settings: nextSettings });
+  chrome.storage.local.set({ settings: nextSettings }).catch(() => {});
 
   if (!chrome.permissions?.request) {
     return;
@@ -1206,6 +1231,7 @@ async function handleConfirmWipeClick() {
     dom.settingTodoistClientId.value = '';
     dom.settingAutoDeleteArchived.checked = false;
     dom.wipeConfirmBox.hidden = true;
+    dom.wipeDataBtn.setAttribute('aria-expanded', 'false');
     dom.scanFeedback.hidden = true;
 
     await setUiMode(state.settings.ui_mode || 'omnibox', { persist: false });
@@ -1301,47 +1327,57 @@ async function queryActiveTabContentScript(tabId, message) {
 }
 
 /**
+ * Applies a queried `chrome.tabs.Tab` object to `state.tabInfo` and updates
+ * contextual page-link, Scan, and Crop controls synchronously without waiting on IPC.
+ *
+ * @param {chrome.tabs.Tab | null | undefined} tab
+ */
+function applyBasicActiveTabInfo(tab) {
+  if (!tab || typeof tab.id !== 'number') {
+    state.tabInfo = {
+      ...state.tabInfo,
+      tabId: null,
+      url: null,
+      domain: null,
+      restricted: true,
+      restrictionReason: 'Open a webpage first.'
+    };
+    renderScanHeroState();
+    renderScreenshotModeUI();
+    return;
+  }
+
+  const check = classifyTabUrlRestriction(tab.url);
+  const domain = normalizeDomain(tab.url);
+  state.tabInfo = {
+    ...state.tabInfo,
+    tabId: tab.id,
+    url: tab.url || null,
+    domain,
+    restricted: check.restricted,
+    restrictionReason: check.reason || ''
+  };
+
+  const canLinkPage = Boolean(!check.restricted && normalizePageMatchKey(tab.url));
+  if (!state.cropContext?.sourceUrl) {
+    dom.clipLinkPageRow.hidden = !canLinkPage;
+    if (canLinkPage && domain) {
+      dom.fieldLinkPageLabel.textContent = `Link to this page (${domain})`;
+    }
+  }
+
+  renderScanHeroState(check.reason);
+  renderScreenshotModeUI();
+}
+
+/**
  * Lightweight active-tab URL read on popup open for contextual Recall, Smart Feed
  * `"On this page"`, and Omnibox Crop/Scan button states.
  */
 async function syncBasicActiveTabContext() {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab || typeof tab.id !== 'number') {
-      state.tabInfo = {
-        ...state.tabInfo,
-        tabId: null,
-        url: null,
-        domain: null,
-        restricted: true,
-        restrictionReason: 'Open a webpage first.'
-      };
-      renderScanHeroState();
-      renderScreenshotModeUI();
-      return;
-    }
-
-    const check = classifyTabUrlRestriction(tab.url);
-    const domain = normalizeDomain(tab.url);
-    state.tabInfo = {
-      ...state.tabInfo,
-      tabId: tab.id,
-      url: tab.url || null,
-      domain,
-      restricted: check.restricted,
-      restrictionReason: check.reason || ''
-    };
-
-    const canLinkPage = Boolean(!check.restricted && normalizePageMatchKey(tab.url));
-    if (!state.cropContext?.sourceUrl) {
-      dom.clipLinkPageRow.hidden = !canLinkPage;
-      if (canLinkPage && domain) {
-        dom.fieldLinkPageLabel.textContent = `Link to this page (${domain})`;
-      }
-    }
-
-    renderScanHeroState(check.reason);
-    renderScreenshotModeUI();
+    applyBasicActiveTabInfo(tab);
   } catch {
     // Ignore tab query errors quietly
   }
@@ -1779,6 +1815,7 @@ function refreshAllDraftSummariesInPlace() {
 }
 
 function createDraftEditDrawer(draft) {
+  const idPrefix = `draft-${draft.draft_id}`;
   const drawer = document.createElement('div');
   drawer.className = 'draft-edit-drawer';
   drawer.hidden = !draft.editOpen;
@@ -1787,8 +1824,10 @@ function createDraftEditDrawer(draft) {
   titleGroup.className = 'field-group';
   const titleLabel = document.createElement('label');
   titleLabel.className = 'field-label';
+  titleLabel.htmlFor = `${idPrefix}-title`;
   titleLabel.textContent = 'Title';
   const titleInput = document.createElement('input');
+  titleInput.id = `${idPrefix}-title`;
   titleInput.type = 'text';
   titleInput.className = 'input-control';
   titleInput.maxLength = 60;
@@ -1802,8 +1841,10 @@ function createDraftEditDrawer(draft) {
   typeGroup.className = 'field-group';
   const typeLabel = document.createElement('label');
   typeLabel.className = 'field-label';
+  typeLabel.htmlFor = `${idPrefix}-type`;
   typeLabel.textContent = 'Type';
   const typeSelect = document.createElement('select');
+  typeSelect.id = `${idPrefix}-type`;
   typeSelect.className = 'input-control input-select';
   for (const [val, label] of [
     ['task', 'Task'],
@@ -1822,8 +1863,10 @@ function createDraftEditDrawer(draft) {
   prioGroup.className = 'field-group';
   const prioLabel = document.createElement('label');
   prioLabel.className = 'field-label';
+  prioLabel.htmlFor = `${idPrefix}-prio`;
   prioLabel.textContent = 'Priority';
   const prioSelect = document.createElement('select');
+  prioSelect.id = `${idPrefix}-prio`;
   prioSelect.className = 'input-control input-select';
   for (const [val, label] of [
     ['low', 'Low'],
@@ -1846,8 +1889,10 @@ function createDraftEditDrawer(draft) {
   dateGroup.className = 'field-group';
   const dateLabel = document.createElement('label');
   dateLabel.className = 'field-label';
+  dateLabel.htmlFor = `${idPrefix}-date`;
   dateLabel.textContent = 'Date';
   const dateInput = document.createElement('input');
+  dateInput.id = `${idPrefix}-date`;
   dateInput.type = 'date';
   dateInput.className = 'input-control';
   dateInput.value = draft.due_date || '';
@@ -1857,8 +1902,10 @@ function createDraftEditDrawer(draft) {
   timeGroup.className = 'field-group';
   const timeLabel = document.createElement('label');
   timeLabel.className = 'field-label';
+  timeLabel.htmlFor = `${idPrefix}-time`;
   timeLabel.textContent = 'Time';
   const timeInput = document.createElement('input');
+  timeInput.id = `${idPrefix}-time`;
   timeInput.type = 'time';
   timeInput.className = 'input-control';
   timeInput.value = draft.due_time || '';
@@ -1869,9 +1916,12 @@ function createDraftEditDrawer(draft) {
   subtasksGroup.className = 'field-group';
   const subtasksLabel = document.createElement('label');
   subtasksLabel.className = 'field-label';
+  subtasksLabel.htmlFor = `${idPrefix}-subtasks`;
   subtasksLabel.textContent = 'Subtasks';
   const subtasksInput = document.createElement('textarea');
+  subtasksInput.id = `${idPrefix}-subtasks`;
   subtasksInput.rows = 2;
+  subtasksInput.maxLength = MAX_SUBTASKS_CHARS;
   subtasksInput.className = 'input-control input-subtasks';
   subtasksInput.placeholder = 'One step per line';
   subtasksInput.value = Array.isArray(draft.subtasks) ? draft.subtasks.join('\n') : '';
@@ -1881,8 +1931,10 @@ function createDraftEditDrawer(draft) {
   notesGroup.className = 'field-group';
   const notesLabel = document.createElement('label');
   notesLabel.className = 'field-label';
+  notesLabel.htmlFor = `${idPrefix}-notes`;
   notesLabel.textContent = 'Notes & tags';
   const notesInput = document.createElement('input');
+  notesInput.id = `${idPrefix}-notes`;
   notesInput.type = 'text';
   notesInput.className = 'input-control';
   notesInput.maxLength = 200;
@@ -2525,10 +2577,12 @@ function renderVoiceModeUI() {
 
 function openMicPermissionHelperTab() {
   try {
-    chrome.tabs.create({
-      url: chrome.runtime.getURL('mic_permission.html'),
-      active: true
-    });
+    chrome.tabs
+      .create({
+        url: chrome.runtime.getURL('mic_permission.html'),
+        active: true
+      })
+      .catch(() => {});
   } catch {
     // Ignore tab open errors safely
   }
@@ -2617,9 +2671,10 @@ async function startVoiceRecording() {
   state.draftFromVoice = true;
   dom.formFeedback.hidden = true;
 
-  dom.omniboxVoiceTimer.textContent = '0:00';
-  dom.voiceStatusText.textContent = 'Listening · 0:00 / 1:00';
-  renderVoiceModeUI();
+    dom.omniboxVoiceTimer.textContent = '0:00';
+    dom.voiceStatusText.textContent = 'Listening · 0:00 / 1:00';
+    announcePolite('Listening for voice dictation.');
+    renderVoiceModeUI();
   focusPrimaryComposerInput();
 
   recognition.onresult = (event) => {
@@ -2793,6 +2848,7 @@ async function stopVoiceRecording({ hitTimeCap = false, skipAIRefine = false } =
     if (!skipAIRefine && finalTranscript.length >= 4 && !state.settings?.force_offline_parser) {
       dom.voiceStatusText.textContent = 'Cleaning up phrasing...';
       dom.omniboxVoiceTimer.textContent = 'Polishing...';
+      announcePolite('Cleaning up phrasing.');
       const { item, tierLabel } = await routeSingleCaptureWithTimeout(
         finalTranscript,
         AI_CLEANUP_TIMEOUT_MS
@@ -3135,17 +3191,25 @@ function findSyncJob(itemId, service) {
  * @returns {HTMLElement}
  */
 function createSavedItemInlineEditForm(item) {
+  const idPrefix = `edit-${item.id}`;
   const wrap = document.createElement('div');
   wrap.className = 'item-inline-edit';
   wrap.addEventListener('click', (e) => e.stopPropagation());
-  wrap.addEventListener('keydown', (e) => e.stopPropagation());
+  wrap.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      return;
+    }
+    e.stopPropagation();
+  });
 
   const titleGroup = document.createElement('div');
   titleGroup.className = 'field-group';
   const titleLabel = document.createElement('label');
   titleLabel.className = 'field-label';
+  titleLabel.htmlFor = `${idPrefix}-title`;
   titleLabel.textContent = 'Title';
   const titleInput = document.createElement('input');
+  titleInput.id = `${idPrefix}-title`;
   titleInput.type = 'text';
   titleInput.className = 'input-control';
   titleInput.maxLength = 60;
@@ -3159,8 +3223,10 @@ function createSavedItemInlineEditForm(item) {
   dateGroup.className = 'field-group';
   const dateLabel = document.createElement('label');
   dateLabel.className = 'field-label';
+  dateLabel.htmlFor = `${idPrefix}-date`;
   dateLabel.textContent = 'Date';
   const dateInput = document.createElement('input');
+  dateInput.id = `${idPrefix}-date`;
   dateInput.type = 'date';
   dateInput.className = 'input-control';
   dateInput.value = item.due_date || '';
@@ -3170,8 +3236,10 @@ function createSavedItemInlineEditForm(item) {
   timeGroup.className = 'field-group';
   const timeLabel = document.createElement('label');
   timeLabel.className = 'field-label';
+  timeLabel.htmlFor = `${idPrefix}-time`;
   timeLabel.textContent = 'Time';
   const timeInput = document.createElement('input');
+  timeInput.id = `${idPrefix}-time`;
   timeInput.type = 'time';
   timeInput.className = 'input-control';
   timeInput.value = item.due_time || '';
@@ -3185,8 +3253,10 @@ function createSavedItemInlineEditForm(item) {
   typeGroup.className = 'field-group';
   const typeLabel = document.createElement('label');
   typeLabel.className = 'field-label';
+  typeLabel.htmlFor = `${idPrefix}-type`;
   typeLabel.textContent = 'Type';
   const typeSelect = document.createElement('select');
+  typeSelect.id = `${idPrefix}-type`;
   typeSelect.className = 'input-control input-select';
   for (const [val, label] of [
     ['task', 'Task'],
@@ -3205,8 +3275,10 @@ function createSavedItemInlineEditForm(item) {
   prioGroup.className = 'field-group';
   const prioLabel = document.createElement('label');
   prioLabel.className = 'field-label';
+  prioLabel.htmlFor = `${idPrefix}-prio`;
   prioLabel.textContent = 'Priority';
   const prioSelect = document.createElement('select');
+  prioSelect.id = `${idPrefix}-prio`;
   prioSelect.className = 'input-control input-select';
   for (const [val, label] of [
     ['low', 'Low'],
@@ -3226,9 +3298,12 @@ function createSavedItemInlineEditForm(item) {
   subtasksGroup.className = 'field-group';
   const subtasksLabel = document.createElement('label');
   subtasksLabel.className = 'field-label';
+  subtasksLabel.htmlFor = `${idPrefix}-subtasks`;
   subtasksLabel.textContent = 'Subtasks';
   const subtasksInput = document.createElement('textarea');
+  subtasksInput.id = `${idPrefix}-subtasks`;
   subtasksInput.rows = 2;
+  subtasksInput.maxLength = MAX_SUBTASKS_CHARS;
   subtasksInput.className = 'input-control input-subtasks';
   subtasksInput.placeholder = 'Optional steps (one per line)';
   subtasksInput.value = Array.isArray(item.subtasks) ? item.subtasks.join('\n') : '';
@@ -3238,8 +3313,10 @@ function createSavedItemInlineEditForm(item) {
   notesGroup.className = 'field-group';
   const notesLabel = document.createElement('label');
   notesLabel.className = 'field-label';
+  notesLabel.htmlFor = `${idPrefix}-notes`;
   notesLabel.textContent = 'Notes & tags';
   const notesInput = document.createElement('input');
+  notesInput.id = `${idPrefix}-notes`;
   notesInput.type = 'text';
   notesInput.className = 'input-control';
   notesInput.maxLength = 200;
@@ -4067,6 +4144,7 @@ async function triggerBackgroundItemSync(itemId, service) {
   }
 
   state.syncingKeys.add(syncKey);
+  announcePolite(`Syncing with ${service === 'google' ? 'Google Calendar' : 'Todoist'}.`);
   renderAllViews();
 
   try {
@@ -4082,6 +4160,8 @@ async function triggerBackgroundItemSync(itemId, service) {
       showFormFeedback(res.job.last_error, true);
     } else if (res?.job?.status === 'pending') {
       showFormFeedback('Offline — queued for automatic sync retry.');
+    } else if (res?.job?.status === 'synced') {
+      announcePolite(`Synced to ${service === 'google' ? 'Google Calendar' : 'Todoist'}.`);
     }
   } catch (error) {
     showFormFeedback(error?.message || 'Unable to trigger sync.', true);
@@ -4098,6 +4178,7 @@ function openPreferencesSection(section) {
   if (section === 'todoist') {
     dom.todoistConfigFields.hidden = false;
     dom.toggleTodoistConfigBtn.textContent = 'Hide';
+    dom.toggleTodoistConfigBtn.setAttribute('aria-expanded', 'true');
     showTransientFeedback(
       dom.todoistFeedback,
       'Paste your Todoist API token (or connect OAuth) to push tasks in 1 tap.'
@@ -4106,6 +4187,7 @@ function openPreferencesSection(section) {
   } else if (section === 'google') {
     dom.googleConfigFields.hidden = false;
     dom.toggleGoogleConfigBtn.textContent = 'Hide';
+    dom.toggleGoogleConfigBtn.setAttribute('aria-expanded', 'true');
     dom.settingGoogleClientId.focus();
   }
   refreshSyncAccountsUI();
@@ -4155,6 +4237,7 @@ async function handleFormSubmit(event) {
     );
 
     if (shouldRunConversationalPolish) {
+      announcePolite('Polishing task phrasing.');
       const { item } = await routeSingleCaptureWithTimeout(rawQuick, AI_CLEANUP_TIMEOUT_MS);
       if (item && item.title) {
         applyStructuredItemToClipForm(item, { syncQuickInput: false });
@@ -4496,12 +4579,120 @@ function bindEvents() {
     toggleOmniboxSearch(false);
   });
 
-  // Classic 4-tab navigation
+  // Classic 4-tab navigation (click + WAI-ARIA Arrow/Home/End keyboard flow)
   for (const btn of dom.tabButtons) {
     btn.addEventListener('click', () => {
       setActiveTab(btn.dataset.tab);
     });
   }
+
+  dom.classicTopNav.addEventListener('keydown', (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+      return;
+    }
+    const currentIndex = dom.tabButtons.findIndex((b) => b === document.activeElement);
+    if (currentIndex === -1) {
+      return;
+    }
+    event.preventDefault();
+    let nextIndex = currentIndex;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % dom.tabButtons.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + dom.tabButtons.length) % dom.tabButtons.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = dom.tabButtons.length - 1;
+    }
+    const targetTabBtn = dom.tabButtons[nextIndex];
+    if (targetTabBtn) {
+      targetTabBtn.focus();
+      setActiveTab(targetTabBtn.dataset.tab);
+    }
+  });
+
+  // Layered Escape key dismissal (closes inner disclosures/panels before popup)
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented) {
+      return;
+    }
+
+    if (!dom.wipeConfirmBox.hidden) {
+      event.preventDefault();
+      dom.wipeConfirmBox.hidden = true;
+      dom.wipeDataBtn.setAttribute('aria-expanded', 'false');
+      dom.wipeDataBtn.focus();
+      return;
+    }
+
+    if (state.editingItemId) {
+      event.preventDefault();
+      const closedId = state.editingItemId;
+      state.editingItemId = null;
+      renderAllViews();
+      requestAnimationFrame(() => {
+        const row = document.querySelector(
+          `.item-card[data-item-id="${closedId}"] .item-summary-row`
+        );
+        if (row instanceof HTMLElement) {
+          row.focus();
+        }
+      });
+      return;
+    }
+
+    const editingDraft = state.scanDrafts.find((d) => d.editOpen);
+    if (editingDraft && !dom.panelScan.hidden) {
+      event.preventDefault();
+      editingDraft.editOpen = false;
+      renderBatchReviewSection();
+      persistReviewDraftsToSession();
+      requestAnimationFrame(() => {
+        const btn = dom.scanDraftsList.querySelector(
+          `button[data-scan-action="toggle-edit"][data-draft-id="${editingDraft.draft_id}"]`
+        );
+        if (btn instanceof HTMLElement) {
+          btn.focus();
+        }
+      });
+      return;
+    }
+
+    if (!dom.settingsPanel.hidden) {
+      event.preventDefault();
+      dom.settingsPanel.hidden = true;
+      dom.settingsToggle.setAttribute('aria-expanded', 'false');
+      dom.wipeConfirmBox.hidden = true;
+      dom.wipeDataBtn.setAttribute('aria-expanded', 'false');
+      dom.settingsToggle.focus();
+      return;
+    }
+
+    if (state.uiMode === 'omnibox' && state.omniboxSearchOpen) {
+      event.preventDefault();
+      toggleOmniboxSearch(false);
+      return;
+    }
+
+    if (state.detailsOpen) {
+      event.preventDefault();
+      setDetailsDrawerOpen(false);
+      dom.toggleDetailsBtn.focus();
+      return;
+    }
+
+    if (state.isRecordingVoice) {
+      event.preventDefault();
+      stopVoiceRecording({ skipAIRefine: false });
+      return;
+    }
+
+    if (state.isScanning && activeScanAbort) {
+      event.preventDefault();
+      activeScanAbort.abort();
+    }
+  });
 
   dom.settingsToggle.addEventListener('click', () => {
     const willOpen = dom.settingsPanel.hidden;
@@ -4513,6 +4704,7 @@ function bindEvents() {
       refreshSyncAccountsUI();
     } else {
       dom.wipeConfirmBox.hidden = true;
+      dom.wipeDataBtn.setAttribute('aria-expanded', 'false');
     }
   });
 
@@ -4557,6 +4749,7 @@ function bindEvents() {
     const willShow = dom.googleConfigFields.hidden;
     dom.googleConfigFields.hidden = !willShow;
     dom.toggleGoogleConfigBtn.textContent = willShow ? 'Hide' : 'Setup';
+    dom.toggleGoogleConfigBtn.setAttribute('aria-expanded', String(willShow));
   });
   dom.connectGoogleBtn.addEventListener('click', handleConnectGoogleClick);
   dom.disconnectGoogleBtn.addEventListener('click', handleDisconnectGoogleClick);
@@ -4565,6 +4758,7 @@ function bindEvents() {
     const willShow = dom.todoistConfigFields.hidden;
     dom.todoistConfigFields.hidden = !willShow;
     dom.toggleTodoistConfigBtn.textContent = willShow ? 'Hide' : 'Setup';
+    dom.toggleTodoistConfigBtn.setAttribute('aria-expanded', String(willShow));
   });
   dom.saveTodoistTokenBtn.addEventListener('click', handleSaveTodoistTokenClick);
   dom.connectTodoistOAuthBtn.addEventListener('click', handleConnectTodoistOAuthClick);
@@ -4578,10 +4772,13 @@ function bindEvents() {
 
   dom.exportJsonBtn.addEventListener('click', handleExportJsonClick);
   dom.wipeDataBtn.addEventListener('click', () => {
-    dom.wipeConfirmBox.hidden = !dom.wipeConfirmBox.hidden;
+    const willOpen = dom.wipeConfirmBox.hidden;
+    dom.wipeConfirmBox.hidden = !willOpen;
+    dom.wipeDataBtn.setAttribute('aria-expanded', String(willOpen));
   });
   dom.cancelWipeBtn.addEventListener('click', () => {
     dom.wipeConfirmBox.hidden = true;
+    dom.wipeDataBtn.setAttribute('aria-expanded', 'false');
   });
   dom.confirmWipeBtn.addEventListener('click', handleConfirmWipeClick);
 
@@ -4710,6 +4907,9 @@ function bindEvents() {
 
   // Safeguard #3: Guard Enter submit with !event.shiftKey && !event.isComposing
   dom.quickCaptureInput.addEventListener('input', () => {
+    if (dom.quickCaptureInput.value.length > MAX_QUICK_CAPTURE_CHARS) {
+      dom.quickCaptureInput.value = dom.quickCaptureInput.value.slice(0, MAX_QUICK_CAPTURE_CHARS);
+    }
     state.aiHydratedDraft = false;
     if (!state.detailsOpen) {
       state.detailsManuallyEdited = false;
@@ -4785,7 +4985,9 @@ function bindEvents() {
     }
     state.recallFilter = btn.dataset.recallFilter || 'all';
     for (const pill of dom.recallFilterButtons) {
-      pill.classList.toggle('is-active', pill === btn);
+      const isSelected = pill === btn;
+      pill.classList.toggle('is-active', isSelected);
+      pill.setAttribute('aria-pressed', String(isSelected));
     }
     renderAllViews();
   });
@@ -4807,36 +5009,41 @@ async function initPopup() {
   bindEvents();
 
   try {
-    state.settings = await getSettings();
-    state.uiMode = state.settings.ui_mode === 'classic' ? 'classic' : 'omnibox';
+    // Single parallel local storage + IndexedDB + active-tab read for <500ms interactive startup
+    const [settings, items, syncQueue, cropSession, savedSession, queriedTabs] =
+      await Promise.all([
+        getSettings(),
+        getAllItems(),
+        getAllSyncQueueEntries(),
+        readCropSession(),
+        readScanSession(),
+        chrome.tabs?.query
+          ? chrome.tabs.query({ active: true, currentWindow: true }).catch(() => [])
+          : Promise.resolve([])
+      ]);
+
+    state.settings = settings;
+    state.items = items;
+    state.syncQueue = syncQueue;
+    state.uiMode = settings.ui_mode === 'classic' ? 'classic' : 'omnibox';
 
     dom.settingUiMode.value = state.uiMode;
-    dom.settingDefaultPriority.value = state.settings.default_priority;
-    dom.fieldPriority.value = state.settings.default_priority;
-    dom.settingAutoBadge.checked = state.settings.auto_badge !== false;
-    dom.settingForceOffline.checked = Boolean(state.settings.force_offline_parser);
-    dom.settingByokEnabled.checked = Boolean(state.settings.byok_enabled);
-    dom.settingByokEndpoint.value = state.settings.byok_endpoint || '';
-    dom.settingByokModel.value = state.settings.byok_model || '';
-    dom.settingByokKey.value = state.settings.byok_api_key || '';
-    dom.byokConfigFields.hidden = !state.settings.byok_enabled;
-    dom.settingGoogleClientId.value = state.settings.google_client_id || '';
-    dom.settingTodoistClientId.value = state.settings.todoist_client_id || '';
-    dom.settingAutoDeleteArchived.checked = Boolean(state.settings.auto_delete_archived);
+    dom.settingDefaultPriority.value = settings.default_priority;
+    dom.fieldPriority.value = settings.default_priority;
+    dom.settingAutoBadge.checked = settings.auto_badge !== false;
+    dom.settingForceOffline.checked = Boolean(settings.force_offline_parser);
+    dom.settingByokEnabled.checked = Boolean(settings.byok_enabled);
+    dom.settingByokEndpoint.value = settings.byok_endpoint || '';
+    dom.settingByokModel.value = settings.byok_model || '';
+    dom.settingByokKey.value = settings.byok_api_key || '';
+    dom.byokConfigFields.hidden = !settings.byok_enabled;
+    dom.settingGoogleClientId.value = settings.google_client_id || '';
+    dom.settingTodoistClientId.value = settings.todoist_client_id || '';
+    dom.settingAutoDeleteArchived.checked = Boolean(settings.auto_delete_archived);
 
+    applyBasicActiveTabInfo(queriedTabs?.[0] || null);
     syncLayoutVisibility();
-    refreshShortcutsUI();
-
-    await Promise.all([
-      refreshSyncAccountsUI(),
-      syncBasicActiveTabContext(),
-      refreshItemsFromDB()
-    ]);
-
-    const [cropSession, savedSession] = await Promise.all([
-      readCropSession(),
-      readScanSession()
-    ]);
+    renderAllViews();
 
     if (cropSession?.croppedDataUrl) {
       if (
@@ -4860,7 +5067,9 @@ async function initPopup() {
       state.scanSourceDomain = savedSession.sourceDomain || null;
       renderBatchReviewSection();
       if (state.uiMode === 'classic') {
-        await setActiveTab('scan');
+        state.activeTab = 'scan';
+        syncLayoutVisibility();
+        renderScanHeroState();
       } else {
         focusPrimaryComposerInput();
       }
@@ -4868,7 +5077,9 @@ async function initPopup() {
       state.interruptedPayload = savedSession.extractedPayload;
       renderScanHeroState();
       if (state.uiMode === 'classic') {
-        await setActiveTab('scan');
+        state.activeTab = 'scan';
+        syncLayoutVisibility();
+        renderScanHeroState();
       } else {
         focusPrimaryComposerInput();
       }
@@ -4876,16 +5087,24 @@ async function initPopup() {
       focusPrimaryComposerInput();
     }
 
-    // Quietly check whether text is highlighted on the active webpage for "Scan selected text"
-    if (state.uiMode === 'omnibox' && !state.tabInfo.restricted) {
-      probeActiveTabSelectionQuietly();
+    // Non-blocking post-paint probes (OAuth badges, AI availability, shortcuts, and tab selection)
+    refreshShortcutsUI().catch(() => {});
+    refreshSyncAccountsUI()
+      .then(() => {
+        if (state.expandedItemIds.size > 0) {
+          renderAllViews();
+        }
+      })
+      .catch(() => {});
+    refreshRouterAndPermissionUI().catch(() => {});
+
+    if (!state.tabInfo.restricted && (state.uiMode === 'omnibox' || state.activeTab === 'scan')) {
+      probeActiveTabSelectionQuietly().catch(() => {});
     }
   } catch (error) {
     console.error('[Ross] Popup initialization failed:', error);
     showFormFeedback('Unable to open local storage.', true);
   }
-
-  await refreshRouterAndPermissionUI();
 }
 
 initPopup();

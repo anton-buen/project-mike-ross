@@ -13,7 +13,12 @@
  */
 
 import { DEFAULT_SETTINGS } from './db.js';
-import { formatDateAsLocalRFC3339 } from './google_calendar.js';
+import {
+  fetchWithTimeout,
+  formatDateAsLocalRFC3339,
+  parseRetryAfterMs,
+  SYNC_FETCH_TIMEOUT_MS
+} from './google_calendar.js';
 
 export const TODOIST_API_ORIGIN = 'https://api.todoist.com/*';
 export const TODOIST_WEB_ORIGIN = 'https://todoist.com/*';
@@ -30,16 +35,21 @@ export const TODOIST_AUTH_STORAGE_KEY = 'todoist_auth';
 export const TODOIST_PKCE_SESSION_KEY = 'todoist_pkce_session';
 
 /**
- * Creates a typed sync error carrying `.status` and explicit `.retryable` classification.
+ * Creates a typed sync error carrying `.status`, `.retryAfterMs`, and `.retryable` classification.
  *
  * @param {string} message
- * @param {{ status?: number, retryable?: boolean }} [meta]
- * @returns {Error & { status?: number, retryable: boolean }}
+ * @param {{ status?: number, retryable?: boolean, retryAfterMs?: number | null }} [meta]
+ * @returns {Error & { status?: number, retryable: boolean, retryAfterMs?: number }}
  */
 function createSyncError(message, meta = {}) {
-  const err = /** @type {Error & { status?: number, retryable: boolean }} */ (new Error(message));
+  const err = /** @type {Error & { status?: number, retryable: boolean, retryAfterMs?: number }} */ (
+    new Error(message)
+  );
   if (typeof meta.status === 'number') {
     err.status = meta.status;
+  }
+  if (typeof meta.retryAfterMs === 'number' && Number.isFinite(meta.retryAfterMs) && meta.retryAfterMs > 0) {
+    err.retryAfterMs = meta.retryAfterMs;
   }
   err.retryable = Boolean(meta.retryable);
   return err;
@@ -280,14 +290,18 @@ export async function connectTodoistOAuthInteractive(rawSettings = {}) {
       grant_type: 'authorization_code'
     });
 
-    const tokenResp = await fetch(TODOIST_TOKEN_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json'
+    const tokenResp = await fetchWithTimeout(
+      TODOIST_TOKEN_URL,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json'
+        },
+        body: tokenParams.toString()
       },
-      body: tokenParams.toString()
-    });
+      SYNC_FETCH_TIMEOUT_MS
+    );
 
     if (!tokenResp.ok) {
       throw createSyncError(
@@ -468,15 +482,19 @@ export async function syncItemToTodoist(item, options = {}) {
 
   let response;
   try {
-    response = await fetch(TODOIST_TASKS_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-        'X-Request-Id': idempotencyKey
+    response = await fetchWithTimeout(
+      TODOIST_TASKS_ENDPOINT,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Request-Id': idempotencyKey
+        },
+        body
       },
-      body
-    });
+      SYNC_FETCH_TIMEOUT_MS
+    );
   } catch (networkErr) {
     throw createSyncError(networkErr?.message || 'Network error reaching Todoist.', {
       retryable: true
@@ -495,10 +513,14 @@ export async function syncItemToTodoist(item, options = {}) {
       response.status === 408 ||
       response.status === 429 ||
       (response.status >= 500 && response.status <= 599);
+    const retryAfterMs = isRetryable
+      ? parseRetryAfterMs(response.headers?.get?.('Retry-After'))
+      : null;
 
     throw createSyncError(`Todoist API v1 returned HTTP ${response.status}.`, {
       status: response.status,
-      retryable: isRetryable
+      retryable: isRetryable,
+      retryAfterMs
     });
   }
 

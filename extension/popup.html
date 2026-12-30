@@ -8,6 +8,7 @@
 </head>
 <body data-ui-mode="omnibox">
   <div class="app-shell">
+    <div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
     <!-- Warm Editorial Header -->
     <header class="app-header">
       <div class="brand">
@@ -105,7 +106,7 @@
             <div class="settings-title">Default priority</div>
             <div class="settings-sub">Applied to new tasks</div>
           </div>
-          <select id="setting-default-priority" class="input-select input-select-compact">
+          <select id="setting-default-priority" class="input-select input-select-compact" aria-label="Default priority">
             <option value="low">Low</option>
             <option value="medium">Medium</option>
             <option value="high">High</option>
@@ -200,7 +201,7 @@
             </div>
           </div>
 
-          <p id="byok-feedback" class="form-feedback" hidden></p>
+          <p id="byok-feedback" class="form-feedback" role="status" aria-live="polite" hidden></p>
         </div>
 
         <div class="settings-divider"></div>
@@ -213,7 +214,13 @@
           </div>
           <div class="settings-inline-actions">
             <span id="google-status-badge" class="status-pill status-pill-muted">Link &amp; .ics</span>
-            <button type="button" id="toggle-google-config-btn" class="text-btn text-btn-accent">
+            <button
+              type="button"
+              id="toggle-google-config-btn"
+              class="text-btn text-btn-accent"
+              aria-expanded="false"
+              aria-controls="google-config-fields"
+            >
               Setup
             </button>
           </div>
@@ -248,7 +255,7 @@
             </div>
           </div>
 
-          <p id="google-feedback" class="form-feedback" hidden></p>
+          <p id="google-feedback" class="form-feedback" role="status" aria-live="polite" hidden></p>
         </div>
 
         <div class="settings-divider"></div>
@@ -261,7 +268,13 @@
           </div>
           <div class="settings-inline-actions">
             <span id="todoist-status-badge" class="status-pill status-pill-muted">Not connected</span>
-            <button type="button" id="toggle-todoist-config-btn" class="text-btn text-btn-accent">
+            <button
+              type="button"
+              id="toggle-todoist-config-btn"
+              class="text-btn text-btn-accent"
+              aria-expanded="false"
+              aria-controls="todoist-config-fields"
+            >
               Setup
             </button>
           </div>
@@ -310,7 +323,7 @@
             </div>
           </div>
 
-          <p id="todoist-feedback" class="form-feedback" hidden></p>
+          <p id="todoist-feedback" class="form-feedback" role="status" aria-live="polite" hidden></p>
         </div>
 
         <div class="settings-divider"></div>
@@ -336,7 +349,13 @@
             <button type="button" id="export-json-btn" class="btn btn-secondary btn-xs">
               Export JSON
             </button>
-            <button type="button" id="wipe-data-btn" class="btn btn-danger-outline btn-xs">
+            <button
+              type="button"
+              id="wipe-data-btn"
+              class="btn btn-danger-outline btn-xs"
+              aria-expanded="false"
+              aria-controls="wipe-confirm-box"
+            >
               Delete all
             </button>
           </div>
@@ -356,7 +375,7 @@
           </div>
         </div>
 
-        <p id="settings-data-feedback" class="form-feedback settings-bottom-feedback" hidden></p>
+        <p id="settings-data-feedback" class="form-feedback settings-bottom-feedback" role="status" aria-live="polite" hidden></p>
       </div>
     </section>
 
@@ -391,6 +410,8 @@
           id="omnibox-search-input"
           type="search"
           class="search-input search-input-with-clear"
+          aria-label="Search tasks"
+          maxlength="160"
           placeholder="Search tasks, notes, sites, or #tags..."
         >
         <button
@@ -657,6 +678,7 @@
                 id="field-subtasks"
                 name="subtasks"
                 rows="2"
+                maxlength="1000"
                 class="input-control input-subtasks"
                 placeholder="Optional steps (one per line)"
               ></textarea>
@@ -747,7 +769,7 @@
         </div>
 
         <!-- Active Scanning / Model Download Progress Card -->
-        <div id="scan-progress-card" class="surface-card scan-progress-card" hidden>
+        <div id="scan-progress-card" class="surface-card scan-progress-card" role="status" aria-live="polite" hidden>
           <div class="progress-row">
             <span class="spinner" aria-hidden="true"></span>
             <div class="progress-text-col">
@@ -808,16 +830,18 @@
             id="recall-search-input"
             type="search"
             class="search-input"
+            aria-label="Search saved tasks"
+            maxlength="160"
             placeholder="Search tasks, notes, sites, or #tags"
           >
         </div>
 
         <div id="recall-filter-strip" class="filter-strip" role="group" aria-label="Filter saved tasks">
-          <button type="button" class="filter-pill is-active" data-recall-filter="all">All</button>
-          <button type="button" class="filter-pill" data-recall-filter="open">Open</button>
-          <button type="button" class="filter-pill" data-recall-filter="event">Events</button>
-          <button type="button" class="filter-pill" data-recall-filter="high">High</button>
-          <button type="button" class="filter-pill" data-recall-filter="archived">Archived</button>
+          <button type="button" class="filter-pill is-active" data-recall-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="filter-pill" data-recall-filter="open" aria-pressed="false">Open</button>
+          <button type="button" class="filter-pill" data-recall-filter="event" aria-pressed="false">Events</button>
+          <button type="button" class="filter-pill" data-recall-filter="high" aria-pressed="false">High</button>
+          <button type="button" class="filter-pill" data-recall-filter="archived" aria-pressed="false">Archived</button>
         </div>
 
         <div id="recall-items-list" class="items-list"></div>

@@ -1,5 +1,5 @@
 /**
- * Project Mike Ross — On-Demand Content Script (Section 6.1)
+ * Ross — On-Demand Content Script (Section 6.1)
  *
  * Injected via `chrome.scripting.executeScript` only when the user opens Scan Page
  * or triggers a scan (zero background DOM footprint, zero `<all_urls>` host permission).
@@ -8,6 +8,8 @@
  * - Prioritizes user-highlighted text (`window.getSelection()`).
  * - Extracts clean, visible single-block text segments (`blocks[]`) while excluding
  *   navigation, footers, scripts, styles, and hidden DOM nodes.
+ * - Enforces hard character, block, and visited-node ceilings so 50,000-node pages
+ *   never stall the main thread.
  * - Preserves exact single-block text boundaries so WICG `#:~:text=` deep links
  *   never break across block elements.
  */
@@ -20,6 +22,8 @@
 
   const MAX_TEXT_CHARS = 12000;
   const MAX_BLOCKS = 160;
+  const MAX_VISITED_NODES = 4000;
+  const MAX_CHILD_BLOCK_PROBES = 40;
 
   const EXCLUDED_ANCESTOR_SELECTOR = [
     'script',
@@ -88,7 +92,12 @@
    * @returns {boolean}
    */
   function hasNestedBlockChildren(el) {
+    let checked = 0;
     for (const child of el.children) {
+      checked += 1;
+      if (checked > MAX_CHILD_BLOCK_PROBES) {
+        return true;
+      }
       if (BLOCK_TAGS.has(child.tagName) && isElementVisible(child)) {
         return true;
       }
@@ -119,7 +128,7 @@
     if (!selection || selection.rangeCount === 0) {
       return null;
     }
-    const rawSelected = selection.toString();
+    const rawSelected = String(selection.toString() || '').slice(0, MAX_TEXT_CHARS * 2);
     const collapsed = normalizeBlockText(rawSelected);
     if (collapsed.length < 6) {
       return null;
@@ -146,7 +155,7 @@
   function extractReadablePageBlocks() {
     const preferredRoot = document.querySelector('main, [role="main"], article');
     const root =
-      preferredRoot && normalizeBlockText(preferredRoot.innerText).length >= 160
+      preferredRoot && (preferredRoot.textContent || '').trim().length >= 160
         ? preferredRoot
         : document.body;
 
@@ -157,9 +166,14 @@
     const blocks = [];
     const seen = new Set();
     let totalChars = 0;
+    let visitedNodes = 0;
 
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
       acceptNode(node) {
+        visitedNodes += 1;
+        if (visitedNodes > MAX_VISITED_NODES) {
+          return NodeFilter.FILTER_REJECT;
+        }
         if (!(node instanceof Element)) {
           return NodeFilter.FILTER_SKIP;
         }
@@ -177,7 +191,12 @@
     });
 
     let current = walker.nextNode();
-    while (current && blocks.length < MAX_BLOCKS && totalChars < MAX_TEXT_CHARS) {
+    while (
+      current &&
+      blocks.length < MAX_BLOCKS &&
+      totalChars < MAX_TEXT_CHARS &&
+      visitedNodes <= MAX_VISITED_NODES
+    ) {
       const element = /** @type {HTMLElement} */ (current);
       const text = normalizeBlockText(element.innerText || element.textContent || '');
       if (text.length >= 4 && !seen.has(text)) {
@@ -192,6 +211,7 @@
     // Fallback if a custom web-component/SPA rendered text directly outside standard block tags
     if (blocks.length === 0 && document.body) {
       const rawLines = String(document.body.innerText || '')
+        .slice(0, MAX_TEXT_CHARS * 2)
         .split(/\r?\n+/)
         .map((line) => normalizeBlockText(line))
         .filter((line) => line.length >= 4)

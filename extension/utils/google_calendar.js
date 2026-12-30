@@ -30,19 +30,112 @@ export const GOOGLE_EVENTS_ENDPOINT =
 export const GOOGLE_AUTH_STORAGE_KEY = 'google_auth';
 export const GOOGLE_OAUTH_SESSION_KEY = 'google_oauth_session';
 
+export const SYNC_FETCH_TIMEOUT_MS = 18000;
+const REVOKE_FETCH_TIMEOUT_MS = 15000;
+const MAX_RETRY_AFTER_MS = 3600000;
+
 const utf8Encoder = new TextEncoder();
 
 /**
- * Creates a typed sync error carrying HTTP `.status` and explicit `.retryable` classification.
+ * Executes an external `fetch()` call bounded by `timeoutMs` (`15s`–`20s`), merging
+ * any caller `AbortSignal` so a hung socket can never deadlock the sync queue mutex.
+ *
+ * @param {string} url
+ * @param {RequestInit} [init]
+ * @param {number} [timeoutMs]
+ * @returns {Promise<Response>}
+ */
+export async function fetchWithTimeout(url, init = {}, timeoutMs = SYNC_FETCH_TIMEOUT_MS) {
+  const callerSignal = init.signal;
+  if (callerSignal?.aborted) {
+    throw callerSignal.reason || new DOMException('Aborted', 'AbortError');
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onCallerAbort = () => {
+    controller.abort(callerSignal.reason);
+  };
+
+  if (callerSignal) {
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  const timerId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal
+    });
+  } catch (err) {
+    if (timedOut && !callerSignal?.aborted) {
+      const timeoutErr = /** @type {Error & { retryable?: boolean }} */ (
+        new Error(`Network request timed out after ${Math.round(timeoutMs / 1000)}s.`)
+      );
+      timeoutErr.name = 'TimeoutError';
+      timeoutErr.retryable = true;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
+    if (callerSignal) {
+      callerSignal.removeEventListener('abort', onCallerAbort);
+    }
+  }
+}
+
+/**
+ * Parses an HTTP `Retry-After` header value (integer/decimal seconds or HTTP-date)
+ * into a bounded millisecond backoff floor (`1s`..`1h`), or `null` if absent/invalid.
+ *
+ * @param {string | null | undefined} headerValue
+ * @param {number} [nowMs]
+ * @returns {number | null}
+ */
+export function parseRetryAfterMs(headerValue, nowMs = Date.now()) {
+  if (typeof headerValue !== 'string' || !headerValue.trim()) {
+    return null;
+  }
+  const raw = headerValue.trim();
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const seconds = Number(raw);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(MAX_RETRY_AFTER_MS, Math.max(1000, Math.ceil(seconds * 1000)));
+    }
+    return null;
+  }
+  const parsedDateMs = Date.parse(raw);
+  if (Number.isFinite(parsedDateMs)) {
+    const deltaMs = parsedDateMs - nowMs;
+    if (deltaMs > 0) {
+      return Math.min(MAX_RETRY_AFTER_MS, Math.max(1000, Math.ceil(deltaMs)));
+    }
+  }
+  return null;
+}
+
+/**
+ * Creates a typed sync error carrying HTTP `.status`, `.retryAfterMs`, and `.retryable` classification.
  *
  * @param {string} message
- * @param {{ status?: number, retryable?: boolean }} [meta]
- * @returns {Error & { status?: number, retryable: boolean }}
+ * @param {{ status?: number, retryable?: boolean, retryAfterMs?: number | null }} [meta]
+ * @returns {Error & { status?: number, retryable: boolean, retryAfterMs?: number }}
  */
 function createSyncError(message, meta = {}) {
-  const err = /** @type {Error & { status?: number, retryable: boolean }} */ (new Error(message));
+  const err = /** @type {Error & { status?: number, retryable: boolean, retryAfterMs?: number }} */ (
+    new Error(message)
+  );
   if (typeof meta.status === 'number') {
     err.status = meta.status;
+  }
+  if (typeof meta.retryAfterMs === 'number' && Number.isFinite(meta.retryAfterMs) && meta.retryAfterMs > 0) {
+    err.retryAfterMs = meta.retryAfterMs;
   }
   err.retryable = Boolean(meta.retryable);
   return err;
@@ -229,7 +322,10 @@ function removeCachedChromeAuthToken(token) {
   }
   return new Promise((resolve) => {
     try {
-      chrome.identity.removeCachedAuthToken({ token }, () => resolve());
+      chrome.identity.removeCachedAuthToken({ token }, () => {
+        void chrome.runtime?.lastError;
+        resolve();
+      });
     } catch {
       resolve();
     }
@@ -401,13 +497,17 @@ export async function disconnectGoogleCalendar() {
         chrome.permissions?.contains &&
         (await chrome.permissions.contains({ origins: [GOOGLE_OAUTH_REVOKE_ORIGIN] }));
       if (canRevoke) {
-        await fetch('https://oauth2.googleapis.com/revoke', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded'
+        await fetchWithTimeout(
+          'https://oauth2.googleapis.com/revoke',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded'
+            },
+            body: new URLSearchParams({ token: tokenToRevoke }).toString()
           },
-          body: new URLSearchParams({ token: tokenToRevoke }).toString()
-        });
+          REVOKE_FETCH_TIMEOUT_MS
+        );
       }
     } catch {
       // Best-effort token revocation only
@@ -806,14 +906,18 @@ export async function syncItemToGoogleCalendar(item) {
   const eventBody = JSON.stringify(buildGoogleCalendarEventPayload(item));
 
   const postEvent = async (bearerToken) =>
-    fetch(GOOGLE_EVENTS_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bearerToken}`
+    fetchWithTimeout(
+      GOOGLE_EVENTS_ENDPOINT,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bearerToken}`
+        },
+        body: eventBody
       },
-      body: eventBody
-    });
+      SYNC_FETCH_TIMEOUT_MS
+    );
 
   let response;
   try {
@@ -853,10 +957,14 @@ export async function syncItemToGoogleCalendar(item) {
       response.status === 408 ||
       response.status === 429 ||
       (response.status >= 500 && response.status <= 599);
+    const retryAfterMs = isRetryable
+      ? parseRetryAfterMs(response.headers?.get?.('Retry-After'))
+      : null;
 
     throw createSyncError(`Google Calendar returned HTTP ${response.status}.`, {
       status: response.status,
-      retryable: isRetryable
+      retryable: isRetryable,
+      retryAfterMs
     });
   }
 

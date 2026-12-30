@@ -43,6 +43,7 @@ const BADGE_BG_COLOR = '#5B46E5';
 const BADGE_TEXT_COLOR = '#FFFFFF';
 const CLIP_CROP_SESSION_KEY = 'clip_crop_session';
 const MAX_CROPPED_DIMENSION_PX = 1440;
+const MAX_SESSION_DATA_URL_CHARS = 2000000;
 
 /**
  * Verifies that a runtime message originated from our own extension UI page
@@ -188,12 +189,19 @@ async function handleCaptureCroppedRegion(message, sender) {
     bitmap.close();
     bitmap = null;
 
-    // Encode as compact JPEG (~0.88 quality) so chrome.storage.session stays tiny
-    const croppedBlob = await canvas.convertToBlob({
+    // Encode as compact JPEG (~0.88 quality) so chrome.storage.session stays well below quota
+    let croppedBlob = await canvas.convertToBlob({
       type: 'image/jpeg',
       quality: 0.88
     });
-    const croppedDataUrl = await blobToDataUrl(croppedBlob);
+    let croppedDataUrl = await blobToDataUrl(croppedBlob);
+    if (croppedDataUrl.length > MAX_SESSION_DATA_URL_CHARS) {
+      croppedBlob = await canvas.convertToBlob({
+        type: 'image/jpeg',
+        quality: 0.7
+      });
+      croppedDataUrl = await blobToDataUrl(croppedBlob);
+    }
 
     // Derive page URL and domain strictly from sender.tab.url (never untrusted message fields)
     const verifiedPageUrl = stripTextDirective(sender.tab?.url || null);

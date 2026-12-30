@@ -1206,6 +1206,12 @@ body[data-ui-mode="omnibox"] #panel-clip {
   background-color: #EAE6FF;
 }
 
+.smart-pill-btn:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
 .smart-pill-btn:disabled {
   opacity: 0.55;
   cursor: default;
@@ -2109,4 +2115,22 @@ body.perm-page {
   align-items: center;
   gap: 8px;
   margin-top: 16px;
+}
+
+/* Respect OS Reduced-Motion Accessibility Preference (WCAG 2.2 AA) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .voice-dot.is-recording,
+  .omnibox-voice-dot,
+  .spinner {
+    animation: none !important;
+  }
 }
