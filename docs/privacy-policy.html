@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Privacy Policy — Project Mike Ross</title>
+  <style>
+    :root {
+      --bg-grouped: #F2F2F7;
+      --bg-surface: #FFFFFF;
+      --text-charcoal: #111315;
+      --text-secondary: #3C3C43;
+      --text-muted: #6C6C70;
+      --border-hairline: rgba(17, 19, 21, 0.08);
+      --accent-navy: #1E3A5F;
+      --accent-navy-tint: rgba(30, 58, 95, 0.08);
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, sans-serif;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 40px 20px 64px;
+      background-color: var(--bg-grouped);
+      color: var(--text-charcoal);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.62;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 740px;
+      margin: 0 auto;
+    }
+
+    .policy-card {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-hairline);
+      border-radius: 18px;
+      box-shadow: 0 2px 14px rgba(17, 19, 21, 0.04);
+      padding: 36px 40px;
+    }
+
+    .brand-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .wordmark {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: var(--text-charcoal);
+    }
+
+    .pill {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background-color: var(--accent-navy-tint);
+      color: var(--accent-navy);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .updated {
+      margin: 0 0 24px;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .summary-box {
+      padding: 16px 18px;
+      border-radius: 12px;
+      background-color: var(--accent-navy-tint);
+      color: var(--text-charcoal);
+      margin-bottom: 28px;
+      font-size: 14px;
+    }
+
+    h2 {
+      margin: 28px 0 10px;
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--text-charcoal);
+    }
+
+    p {
+      margin: 0 0 12px;
+      color: var(--text-secondary);
+    }
+
+    ul {
+      margin: 0 0 14px;
+      padding-left: 20px;
+      color: var(--text-secondary);
+    }
+
+    li {
+      margin-bottom: 6px;
+    }
+
+    code {
+      padding: 2px 6px;
+      border-radius: 5px;
+      background-color: var(--bg-grouped);
+      font-size: 13px;
+    }
+
+    footer {
+      margin-top: 32px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border-hairline);
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    @media (max-width: 600px) {
+      .policy-card {
+        padding: 24px 20px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <main class="policy-card">
+      <div class="brand-row">
+        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="#FAFAFA" stroke="#111315" stroke-width="1.5"/>
+          <polygon points="3,6 7.5,4.2 9.2,10 7.6,11 11.2,21 3,21" fill="#111315"/>
+          <polygon points="21,6 16.5,4.2 14.8,10 16.4,11 12.8,21 21,21" fill="#111315"/>
+          <polygon points="10.2,6.5 13.8,6.5 13.1,9.3 10.9,9.3" fill="#1E3A5F"/>
+          <polygon points="10.9,9.8 13.1,9.8 14.1,17.2 12,20 9.9,17.2" fill="#1E3A5F"/>
+          <polygon points="7.5,4.2 12,6.6 9.3,8.5" fill="#FFFFFF" stroke="#111315" stroke-width="1" stroke-linejoin="round"/>
+          <polygon points="16.5,4.2 12,6.6 14.7,8.5" fill="#FFFFFF" stroke="#111315" stroke-width="1" stroke-linejoin="round"/>
+        </svg>
+        <span class="wordmark">PROJECT MIKE ROSS</span>
+        <span class="pill">100% Local-First</span>
+      </div>
+
+      <h1>Privacy Policy</h1>
+      <p class="updated">Effective Date: December 30, 2026 &middot; Extension Version 3.0.0</p>
+
+      <div class="summary-box">
+        <strong>In Plain English:</strong> Project Mike Ross runs locally inside your Chrome browser with <strong>zero developer-operated servers, zero analytics, zero telemetry, and zero data resale</strong>. Your tasks, notes, webpage links, and preferences stay on your device unless you explicitly configure a third-party AI endpoint or click Sync to push an item to your own Google Calendar or Todoist account.
+      </div>
+
+      <h2>1. Local-First Data Storage</h2>
+      <p>All saved tasks, events, deadlines, tags, source URLs, text-fragment quotes, and sync status records are stored exclusively on your computer using standard browser storage APIs:</p>
+      <ul>
+        <li><code>IndexedDB</code> (<code>MikeRossDB</code>): Stores structured commitment items and your local offline sync retry queue.</li>
+        <li><code>chrome.storage.local</code>: Stores your local extension preferences and any optional API keys or OAuth tokens you explicitly save.</li>
+        <li><code>chrome.storage.session</code>: Holds temporary, RAM-only scan drafts and cropped screenshot previews while you review them; cleared automatically when saved, discarded, or when Chrome closes.</li>
+      </ul>
+
+      <h2>2. Webpage Reading, Screenshots, and Voice Input</h2>
+      <ul>
+        <li><strong>On-Demand Page Scanning:</strong> Webpage text is read in-tab <em>only</em> when you explicitly click <strong>Scan This Page</strong> or <strong>Select Region on Page</strong>. The extension does not inject persistent <code>&lt;all_urls&gt;</code> content scripts across your browsing sessions.</li>
+        <li><strong>Toolbar Page Badge:</strong> When enabled in Preferences, the background service worker compares the active tab's URL/domain locally against your <code>MikeRossDB</code> index to show your open reminder count on the toolbar icon. Browsing history is never logged, stored, or transmitted anywhere.</li>
+        <li><strong>Zero Raw Media Persistence:</strong> Cropped screenshot regions are processed in volatile memory and discarded immediately upon saving or clearing. Voice notes use your browser's built-in <code>SpeechRecognition</code> API to transcribe live text and never record or store raw audio files.</li>
+      </ul>
+
+      <h2>3. AI Processing &amp; Optional Bring-Your-Own-Key (BYOK)</h2>
+      <ul>
+        <li><strong>Primary On-Device AI:</strong> When supported by your Chrome browser, extraction runs 100% locally on your hardware via Chrome's Built-in AI (<code>LanguageModel</code> API) or our offline JavaScript deterministic parser.</li>
+        <li><strong>Optional User BYOK:</strong> If you manually enable Cloud AI Fallback in Preferences, enter your own HTTPS endpoint and API key, and grant Chrome's runtime host permission prompt, selected text or cropped snippets are sent directly from your browser to that configured endpoint under that provider's privacy terms. Project Mike Ross never proxies, sees, or logs your API key or prompts.</li>
+      </ul>
+
+      <h2>4. Optional Google Calendar &amp; Todoist Integrations</h2>
+      <p>External calendar and task sync is strictly opt-in:</p>
+      <ul>
+        <li><strong>Google Calendar (<code>https://www.googleapis.com/auth/calendar.events</code>):</strong> If you connect Google Calendar via <code>chrome.identity</code>, the extension uses your OAuth token solely to create calendar events on your primary calendar when you explicitly click to sync an item. You can also export events via <code>.ics</code> files or pre-filled Google Calendar links without signing in.</li>
+        <li><strong>Todoist (API v1):</strong> If you connect Todoist via OAuth 2.0 PKCE or save a Personal API Token, the extension sends task details directly to <code>https://api.todoist.com/api/v1/tasks</code> when you explicitly push a task.</li>
+      </ul>
+      <p><strong>Google API Services User Data Policy (Limited Use Disclosure):</strong> Project Mike Ross's use and transfer to any other app of information received from Google APIs adheres strictly to the <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener noreferrer" target="_blank">Google API Services User Data Policy</a>, including the Limited Use requirements. Google user data is never transferred to developer servers, never used for advertising, and never read by humans.</p>
+
+      <h2>5. Your Data Controls (Export, Disconnect &amp; Full Wipe)</h2>
+      <p>You have complete control over your local data at any time inside the extension's <strong>Preferences</strong> panel:</p>
+      <ul>
+        <li><strong>Export JSON:</strong> Download a complete, portable JSON backup of your saved items.</li>
+        <li><strong>Disconnect Accounts:</strong> Revoke and clear stored Google Calendar or Todoist credentials in one click.</li>
+        <li><strong>Delete All Data:</strong> Permanently erase all saved items, sync history, session drafts, and local keys from your browser, or simply uninstall the extension from <code>chrome://extensions</code>.</li>
+      </ul>
+
+      <footer>
+        Project Mike Ross is open-source, client-side software with zero external tracking scripts. For questions or security disclosures, please open an issue on the project's GitHub repository.
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

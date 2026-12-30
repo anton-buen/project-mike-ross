@@ -1,13 +1,16 @@
 /**
- * Project Mike Ross — Tailored Minimalist Popup Controller (Phase 4)
+ * Project Mike Ross — Tailored Minimalist Popup Controller (Phase 5: Complete)
  *
  * Implements:
  * - Angle A: Batch `Scan Page` + 3-Tier AI Router + session draft persistence
- * - Angle B: Contextual `Recall` ("On This Page" & "Also on {domain}" + search/filters),
+ * - Angle B: Contextual `Recall` ("On This Page" & "Also on {domain}" + Archived filter),
  *   live non-blocking `Conflict Radar` across Clip, Scan Page, and Briefing,
  *   single-card Briefing agenda sections, and instant cross-context Toolbar Badge sync
- * - Phase 4 Quick Clip Modes: `Text`, `Screenshot` (atomic DPR region crop + multimodal
- *   binary Blob vision routing), and `Voice` (pause-tolerant Web Speech API + 60s cap)
+ * - Phase 4 Quick Clip Modes: `Text`, `Screenshot` (DPR region crop + binary Blob Vision AI),
+ *   and `Voice` (pause-tolerant Web Speech API + 60s cap)
+ * - Phase 5 Sync & Lifecycle: Google Calendar (Day-1 link & UTF-8 `.ics` + OAuth API),
+ *   Todoist API v1 (PKCE + Personal Token), offline `sync_queue` status pills,
+ *   JSON Data Export, and two-step non-blocking Delete All Data
  */
 
 import {
@@ -27,10 +30,12 @@ import {
 import {
   addItem,
   addItemsBatch,
+  buildSanitizedExportPayload,
   buildTextFragmentUrl,
   DEFAULT_SETTINGS,
   deleteItem,
   getAllItems,
+  getAllSyncQueueEntries,
   getSettings,
   normalizeDomain,
   normalizePageMatchKey,
@@ -41,8 +46,21 @@ import {
 } from './utils/db.js';
 import {
   extractTags,
+  formatLocalDate,
   parseTextDeterministically
 } from './utils/deterministic_parser.js';
+import {
+  buildGoogleCalendarTemplateUrl,
+  buildICSFileContent,
+  getGoogleAuthStatus,
+  GOOGLE_CALENDAR_ORIGINS
+} from './utils/google_calendar.js';
+import {
+  getTodoistAuthStatus,
+  TODOIST_API_ORIGIN,
+  TODOIST_AUTH_STORAGE_KEY,
+  TODOIST_OAUTH_ORIGINS
+} from './utils/todoist.js';
 
 const SCAN_SESSION_KEY = 'scan_session';
 const CLIP_CROP_SESSION_KEY = 'clip_crop_session';
@@ -56,7 +74,28 @@ const state = {
   detailsManuallyEdited: false,
   aiHydratedDraft: false,
   items: [],
+  syncQueue: [],
   settings: { ...DEFAULT_SETTINGS },
+
+  // Phase 5 External Sync connection cache
+  googleAuthStatus: {
+    connected: false,
+    expired: false,
+    mode: null,
+    hasHostPermission: false,
+    hasClientId: false,
+    manifestConfigured: false,
+    redirectUrl: ''
+  },
+  todoistAuthStatus: {
+    connected: false,
+    mode: null,
+    hasApiPermission: false,
+    hasOAuthPermissions: false,
+    hasClientId: false,
+    redirectUrl: ''
+  },
+  syncingKeys: new Set(),
 
   // Clip draft state
   draftConfidence: 1.0,
@@ -128,6 +167,39 @@ const dom = {
   grantByokBtn: document.getElementById('grant-byok-btn'),
   saveByokBtn: document.getElementById('save-byok-btn'),
   byokFeedback: document.getElementById('byok-feedback'),
+
+  // Phase 5 Preferences: Google Calendar, Todoist, Lifecycle, Export & Wipe
+  googleStatusBadge: document.getElementById('google-status-badge'),
+  toggleGoogleConfigBtn: document.getElementById('toggle-google-config-btn'),
+  googleConfigFields: document.getElementById('google-config-fields'),
+  googleConfigNote: document.getElementById('google-config-note'),
+  googleClientIdGroup: document.getElementById('google-client-id-group'),
+  settingGoogleClientId: document.getElementById('setting-google-client-id'),
+  googleRedirectHint: document.getElementById('google-redirect-hint'),
+  googlePermBadge: document.getElementById('google-perm-badge'),
+  connectGoogleBtn: document.getElementById('connect-google-btn'),
+  disconnectGoogleBtn: document.getElementById('disconnect-google-btn'),
+  googleFeedback: document.getElementById('google-feedback'),
+
+  todoistStatusBadge: document.getElementById('todoist-status-badge'),
+  toggleTodoistConfigBtn: document.getElementById('toggle-todoist-config-btn'),
+  todoistConfigFields: document.getElementById('todoist-config-fields'),
+  settingTodoistToken: document.getElementById('setting-todoist-token'),
+  saveTodoistTokenBtn: document.getElementById('save-todoist-token-btn'),
+  settingTodoistClientId: document.getElementById('setting-todoist-client-id'),
+  connectTodoistOAuthBtn: document.getElementById('connect-todoist-oauth-btn'),
+  todoistRedirectHint: document.getElementById('todoist-redirect-hint'),
+  todoistPermBadge: document.getElementById('todoist-perm-badge'),
+  disconnectTodoistBtn: document.getElementById('disconnect-todoist-btn'),
+  todoistFeedback: document.getElementById('todoist-feedback'),
+
+  settingAutoDeleteArchived: document.getElementById('setting-auto-delete-archived'),
+  exportJsonBtn: document.getElementById('export-json-btn'),
+  wipeDataBtn: document.getElementById('wipe-data-btn'),
+  wipeConfirmBox: document.getElementById('wipe-confirm-box'),
+  cancelWipeBtn: document.getElementById('cancel-wipe-btn'),
+  confirmWipeBtn: document.getElementById('confirm-wipe-btn'),
+  settingsDataFeedback: document.getElementById('settings-data-feedback'),
 
   tabButtons: Array.from(document.querySelectorAll('.capsule-tab[data-tab]')),
   tabPanels: Array.from(document.querySelectorAll('.tab-panel[data-panel]')),
@@ -360,6 +432,44 @@ function openVerifiedDeepLink(deepLink) {
   }
 }
 
+/**
+ * Triggers a clean browser file download from a `Blob` and revokes the Object URL
+ * shortly afterward so zero memory is leaked.
+ *
+ * @param {Blob} blob
+ * @param {string} filename
+ */
+function triggerBlobDownload(blob, filename) {
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+
+  setTimeout(() => {
+    URL.revokeObjectURL(objectUrl);
+  }, 1200);
+}
+
+/**
+ * Downloads a strict RFC 5545 `.ics` file for a saved item or scanned draft.
+ *
+ * @param {Partial<Record<string, any>>} item
+ */
+function downloadItemAsICS(item) {
+  const icsString = buildICSFileContent(item);
+  const slug = String(item?.title || 'event')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36) || 'event';
+  const blob = new Blob([icsString], { type: 'text/calendar;charset=utf-8' });
+  triggerBlobDownload(blob, `mike-ross-${slug}.ics`);
+}
+
 /* ==========================================================================
    EPHEMERAL SESSION STORAGE (`chrome.storage.session`)
    ========================================================================== */
@@ -557,6 +667,346 @@ function handleGrantBYOKClick() {
     .catch(() => {
       refreshRouterAndPermissionUI();
     });
+}
+
+/* --------------------------------------------------------------------------
+   PHASE 5: CONNECTED ACCOUNTS, JSON EXPORT & TWO-STEP WIPE IN PREFERENCES
+   -------------------------------------------------------------------------- */
+
+function showTransientFeedback(el, message, isError = false) {
+  if (!el) {
+    return;
+  }
+  el.textContent = message;
+  el.classList.toggle('is-error', isError);
+  el.hidden = false;
+  if (!isError) {
+    setTimeout(() => {
+      el.hidden = true;
+    }, 3000);
+  }
+}
+
+async function refreshSyncAccountsUI() {
+  const [googleStatus, todoistStatus] = await Promise.all([
+    getGoogleAuthStatus(state.settings),
+    getTodoistAuthStatus(state.settings)
+  ]);
+
+  state.googleAuthStatus = googleStatus;
+  state.todoistAuthStatus = todoistStatus;
+
+  // Google Calendar UI
+  dom.googleClientIdGroup.hidden = googleStatus.manifestConfigured;
+  if (googleStatus.redirectUrl && !googleStatus.manifestConfigured) {
+    dom.googleRedirectHint.textContent = `Authorized redirect URI: ${googleStatus.redirectUrl}`;
+  } else {
+    dom.googleRedirectHint.textContent = '';
+  }
+
+  if (googleStatus.connected) {
+    dom.googleStatusBadge.textContent = 'API connected';
+    dom.googleStatusBadge.className = 'status-pill';
+    dom.googlePermBadge.textContent =
+      googleStatus.mode === 'chrome_identity' ? 'Chrome Identity active' : 'OAuth token active';
+    dom.googlePermBadge.className = 'status-pill';
+    dom.connectGoogleBtn.textContent = 'Reconnect';
+    dom.disconnectGoogleBtn.hidden = false;
+  } else if (googleStatus.expired) {
+    dom.googleStatusBadge.textContent = 'Session expired';
+    dom.googleStatusBadge.className = 'status-pill status-pill-warn';
+    dom.googlePermBadge.textContent = 'Reconnect needed';
+    dom.googlePermBadge.className = 'status-pill status-pill-warn';
+    dom.connectGoogleBtn.textContent = 'Reconnect Google';
+    dom.disconnectGoogleBtn.hidden = false;
+  } else {
+    dom.googleStatusBadge.textContent = 'Link & .ics';
+    dom.googleStatusBadge.className = 'status-pill status-pill-muted';
+    dom.googlePermBadge.textContent = googleStatus.hasHostPermission
+      ? 'Host access active'
+      : 'Zero-auth ready';
+    dom.googlePermBadge.className = 'status-pill status-pill-muted';
+    dom.connectGoogleBtn.textContent = 'Connect Google';
+    dom.disconnectGoogleBtn.hidden = true;
+  }
+
+  // Todoist UI
+  if (todoistStatus.redirectUrl) {
+    dom.todoistRedirectHint.textContent = `OAuth redirect URI: ${todoistStatus.redirectUrl}`;
+  } else {
+    dom.todoistRedirectHint.textContent = '';
+  }
+
+  if (todoistStatus.connected) {
+    dom.todoistStatusBadge.textContent = 'Connected';
+    dom.todoistStatusBadge.className = 'status-pill';
+    dom.todoistPermBadge.textContent =
+      todoistStatus.mode === 'oauth' ? 'OAuth PKCE active' : 'API token active';
+    dom.todoistPermBadge.className = 'status-pill';
+    dom.disconnectTodoistBtn.hidden = false;
+  } else {
+    dom.todoistStatusBadge.textContent = 'Not connected';
+    dom.todoistStatusBadge.className = 'status-pill status-pill-muted';
+    dom.todoistPermBadge.textContent = todoistStatus.hasApiPermission
+      ? 'Host access active'
+      : 'Not configured';
+    dom.todoistPermBadge.className = 'status-pill status-pill-muted';
+    dom.disconnectTodoistBtn.hidden = true;
+  }
+}
+
+/**
+ * Safeguard #1: Synchronously persists `google_client_id` and requests Google host
+ * permissions in the exact click tick (zero prior `await`), then delegates interactive
+ * OAuth to `background.js` so popup closure never interrupts sign-in.
+ */
+function handleConnectGoogleClick() {
+  const clientId = dom.settingGoogleClientId.value.trim();
+  const manifestConfigured = state.googleAuthStatus.manifestConfigured;
+
+  if (!manifestConfigured && !clientId) {
+    showTransientFeedback(
+      dom.googleFeedback,
+      'Enter a Google OAuth Client ID first (or use "Calendar ↗" & ".ics" on any card with zero setup).',
+      true
+    );
+    return;
+  }
+
+  const nextSettings = {
+    ...DEFAULT_SETTINGS,
+    ...(state.settings || {}),
+    google_client_id: clientId
+  };
+  state.settings = nextSettings;
+  chrome.storage.local.set({ settings: nextSettings });
+
+  if (!chrome.permissions?.request) {
+    return;
+  }
+
+  chrome.permissions
+    .request({ origins: [...GOOGLE_CALENDAR_ORIGINS] })
+    .then(async (granted) => {
+      if (!granted) {
+        await refreshSyncAccountsUI();
+        showTransientFeedback(dom.googleFeedback, 'Google host access was not granted.', true);
+        return;
+      }
+      showTransientFeedback(dom.googleFeedback, 'Opening Google sign-in...');
+      const res = await chrome.runtime.sendMessage({ type: 'CONNECT_GOOGLE_CALENDAR' });
+      await refreshSyncAccountsUI();
+      renderAllViews();
+      if (res?.ok) {
+        showTransientFeedback(dom.googleFeedback, 'Google Calendar connected.');
+      } else {
+        showTransientFeedback(
+          dom.googleFeedback,
+          res?.error || 'Could not connect Google Calendar.',
+          true
+        );
+      }
+    })
+    .catch((err) => {
+      showTransientFeedback(dom.googleFeedback, err?.message || 'Google connect error.', true);
+    });
+}
+
+async function handleDisconnectGoogleClick() {
+  await chrome.runtime.sendMessage({ type: 'DISCONNECT_GOOGLE_CALENDAR' }).catch(() => {});
+  await refreshSyncAccountsUI();
+  renderAllViews();
+  showTransientFeedback(dom.googleFeedback, 'Disconnected Google Calendar.');
+}
+
+/**
+ * Safeguard #1: Synchronously saves the masked Todoist Personal API Token and requests
+ * `https://api.todoist.com/*` in the same user-gesture tick.
+ */
+function handleSaveTodoistTokenClick() {
+  const token = dom.settingTodoistToken.value.trim();
+  if (!token) {
+    showTransientFeedback(dom.todoistFeedback, 'Paste a Todoist API token first.', true);
+    return;
+  }
+
+  chrome.storage.local.set({
+    [TODOIST_AUTH_STORAGE_KEY]: {
+      mode: 'token',
+      access_token: token,
+      token_type: 'Bearer',
+      connected_at: new Date().toISOString()
+    }
+  });
+
+  if (!chrome.permissions?.request) {
+    return;
+  }
+
+  chrome.permissions
+    .request({ origins: [TODOIST_API_ORIGIN] })
+    .then(async (granted) => {
+      dom.settingTodoistToken.value = '';
+      await refreshSyncAccountsUI();
+      renderAllViews();
+      if (granted) {
+        chrome.runtime.sendMessage({ type: 'FLUSH_SYNC_QUEUE', forceImmediate: true }).catch(() => {});
+        showTransientFeedback(dom.todoistFeedback, 'Todoist token saved & ready.');
+      } else {
+        showTransientFeedback(
+          dom.todoistFeedback,
+          'Token saved — click Save token again to grant api.todoist.com host access.',
+          true
+        );
+      }
+    })
+    .catch(() => {
+      refreshSyncAccountsUI();
+    });
+}
+
+/**
+ * Safeguard #1: Synchronously persists `todoist_client_id` and requests BOTH
+ * `https://api.todoist.com/*` and `https://todoist.com/*` together before delegating
+ * PKCE `launchWebAuthFlow` to `background.js`.
+ */
+function handleConnectTodoistOAuthClick() {
+  const clientId = dom.settingTodoistClientId.value.trim();
+  if (!clientId) {
+    showTransientFeedback(
+      dom.todoistFeedback,
+      'Enter a Todoist OAuth Client ID (or paste a Personal API Token above).',
+      true
+    );
+    return;
+  }
+
+  const nextSettings = {
+    ...DEFAULT_SETTINGS,
+    ...(state.settings || {}),
+    todoist_client_id: clientId
+  };
+  state.settings = nextSettings;
+  chrome.storage.local.set({ settings: nextSettings });
+
+  if (!chrome.permissions?.request) {
+    return;
+  }
+
+  chrome.permissions
+    .request({ origins: [...TODOIST_OAUTH_ORIGINS] })
+    .then(async (granted) => {
+      if (!granted) {
+        await refreshSyncAccountsUI();
+        showTransientFeedback(
+          dom.todoistFeedback,
+          'Todoist host permissions (api.todoist.com & todoist.com) are required for OAuth.',
+          true
+        );
+        return;
+      }
+      showTransientFeedback(dom.todoistFeedback, 'Opening Todoist sign-in...');
+      const res = await chrome.runtime.sendMessage({ type: 'CONNECT_TODOIST_OAUTH' });
+      await refreshSyncAccountsUI();
+      renderAllViews();
+      if (res?.ok) {
+        chrome.runtime.sendMessage({ type: 'FLUSH_SYNC_QUEUE', forceImmediate: true }).catch(() => {});
+        showTransientFeedback(dom.todoistFeedback, 'Todoist connected via OAuth PKCE.');
+      } else {
+        showTransientFeedback(
+          dom.todoistFeedback,
+          res?.error || 'Could not complete Todoist OAuth.',
+          true
+        );
+      }
+    })
+    .catch((err) => {
+      showTransientFeedback(dom.todoistFeedback, err?.message || 'Todoist connect error.', true);
+    });
+}
+
+async function handleDisconnectTodoistClick() {
+  await chrome.runtime.sendMessage({ type: 'DISCONNECT_TODOIST' }).catch(() => {});
+  await refreshSyncAccountsUI();
+  renderAllViews();
+  showTransientFeedback(dom.todoistFeedback, 'Disconnected Todoist.');
+}
+
+async function handleExportJsonClick() {
+  try {
+    const payload = await buildSanitizedExportPayload();
+    const jsonBytes = JSON.stringify(payload, null, 2);
+    const blob = new Blob([jsonBytes], { type: 'application/json;charset=utf-8' });
+    const dateStamp = formatLocalDate(new Date());
+    triggerBlobDownload(blob, `mike-ross-export-${dateStamp}.json`);
+    showTransientFeedback(dom.settingsDataFeedback, 'Exported local backup JSON.');
+  } catch (error) {
+    showTransientFeedback(
+      dom.settingsDataFeedback,
+      error?.message || 'Unable to export local data.',
+      true
+    );
+  }
+}
+
+/**
+ * Safeguard #4: Executes full wipe via `background.js` (`objectStore.clear()` +
+ * storage clear + immediate `DEFAULT_SETTINGS` re-seed) and resets popup UI state.
+ */
+async function handleConfirmWipeClick() {
+  dom.confirmWipeBtn.disabled = true;
+  dom.confirmWipeBtn.textContent = 'Wiping...';
+
+  try {
+    if (state.isRecordingVoice) {
+      await stopVoiceRecording({ skipAIRefine: true });
+    }
+    const res = await chrome.runtime.sendMessage({ type: 'WIPE_ALL_LOCAL_DATA' });
+    if (!res?.ok) {
+      throw new Error(res?.error || 'Wipe failed.');
+    }
+
+    state.settings = res.settings || { ...DEFAULT_SETTINGS };
+    state.scanDrafts = [];
+    state.scanTierLabel = '';
+    state.interruptedPayload = null;
+    state.syncingKeys.clear();
+
+    await clearCropSessionState();
+    resetCaptureForm();
+
+    // Sync Preferences controls back to clean DEFAULT_SETTINGS
+    dom.settingDefaultPriority.value = state.settings.default_priority;
+    dom.settingAutoBadge.checked = state.settings.auto_badge !== false;
+    dom.settingForceOffline.checked = Boolean(state.settings.force_offline_parser);
+    dom.settingByokEnabled.checked = false;
+    dom.settingByokEndpoint.value = '';
+    dom.settingByokModel.value = '';
+    dom.settingByokKey.value = '';
+    dom.byokConfigFields.hidden = true;
+    dom.settingGoogleClientId.value = '';
+    dom.settingTodoistToken.value = '';
+    dom.settingTodoistClientId.value = '';
+    dom.settingAutoDeleteArchived.checked = false;
+    dom.wipeConfirmBox.hidden = true;
+
+    await refreshItemsFromDB();
+    renderScanHeroState();
+    renderBatchReviewSection();
+    await refreshRouterAndPermissionUI();
+    await refreshSyncAccountsUI();
+
+    showTransientFeedback(dom.settingsDataFeedback, 'All local data has been erased.');
+  } catch (error) {
+    showTransientFeedback(
+      dom.settingsDataFeedback,
+      error?.message || 'Unable to wipe data.',
+      true
+    );
+  } finally {
+    dom.confirmWipeBtn.disabled = false;
+    dom.confirmWipeBtn.textContent = 'Confirm Wipe';
+  }
 }
 
 /* ==========================================================================
@@ -1051,6 +1501,17 @@ function populateDraftSummaryDOM(summaryContainer, draft) {
     metaRow.appendChild(viewBtn);
   }
 
+  if (draft.due_date || draft.item_type === 'event') {
+    const icsBtn = document.createElement('button');
+    icsBtn.type = 'button';
+    icsBtn.className = 'link-pill link-pill-subtle';
+    icsBtn.dataset.scanAction = 'download-draft-ics';
+    icsBtn.dataset.draftId = draft.draft_id;
+    icsBtn.title = 'Download .ics calendar file';
+    icsBtn.textContent = '.ics';
+    metaRow.appendChild(icsBtn);
+  }
+
   const editToggle = document.createElement('button');
   editToggle.type = 'button';
   editToggle.className = 'inline-edit-btn';
@@ -1312,6 +1773,15 @@ function handleScanDraftListEvent(event) {
     const draft = state.scanDrafts.find((d) => d.draft_id === deepLinkBtn.dataset.draftId);
     if (draft?.deep_link) {
       openVerifiedDeepLink(draft.deep_link);
+    }
+    return;
+  }
+
+  const draftIcsBtn = target.closest('button[data-scan-action="download-draft-ics"]');
+  if (draftIcsBtn) {
+    const draft = state.scanDrafts.find((d) => d.draft_id === draftIcsBtn.dataset.draftId);
+    if (draft) {
+      downloadItemAsICS(draft);
     }
     return;
   }
@@ -2348,22 +2818,37 @@ function createTrashIconSvg() {
   }
   return svg;
 }
+/**
+ * Finds the active `sync_queue` entry for `(itemId, service)` if present.
+ *
+ * @param {string} itemId
+ * @param {'google' | 'todoist'} service
+ * @returns {Record<string, any> | null}
+ */
+function findSyncJob(itemId, service) {
+  return (
+    state.syncQueue.find((job) => job.item_id === itemId && job.service === service) || null
+  );
+}
+
 function createItemCardElement(item, conflictInfo = null) {
   const isDone = item.status === 'done';
-  const hasHardConflict = Boolean(!isDone && conflictInfo?.hasScheduleConflict);
+  const isArchived = item.status === 'archived';
+  const isInactive = isDone || isArchived;
+  const hasHardConflict = Boolean(!isInactive && conflictInfo?.hasScheduleConflict);
 
   const card = document.createElement('article');
-  card.className = `item-card${isDone ? ' is-done' : ''}${hasHardConflict ? ' has-conflict' : ''}`;
+  card.className = `item-card${isInactive ? ' is-done' : ''}${hasHardConflict ? ' has-conflict' : ''}`;
   card.dataset.itemId = item.id;
 
   const checkbox = document.createElement('input');
   checkbox.type = 'checkbox';
   checkbox.className = 'item-checkbox';
-  checkbox.checked = isDone;
+  checkbox.checked = isInactive;
   checkbox.dataset.action = 'toggle-status';
   checkbox.dataset.id = item.id;
-  checkbox.title = isDone ? 'Mark as incomplete' : 'Complete';
-  checkbox.setAttribute('aria-label', `Mark "${item.title}" as ${isDone ? 'incomplete' : 'complete'}`);
+  checkbox.title = isInactive ? 'Restore to open' : 'Complete';
+  checkbox.setAttribute('aria-label', `Mark "${item.title}" as ${isInactive ? 'open' : 'complete'}`);
 
   const body = document.createElement('div');
   body.className = 'item-body';
@@ -2403,11 +2888,18 @@ function createItemCardElement(item, conflictInfo = null) {
   if (schedule.label) {
     const dueChip = document.createElement('span');
     dueChip.className =
-      schedule.isOverdue && !isDone
+      schedule.isOverdue && !isInactive
         ? 'meta-chip meta-chip-overdue'
         : 'meta-chip meta-chip-schedule';
     dueChip.textContent = schedule.label;
     metaRow.appendChild(dueChip);
+  }
+
+  if (isArchived) {
+    const archChip = document.createElement('span');
+    archChip.className = 'meta-chip';
+    archChip.textContent = 'Archived';
+    metaRow.appendChild(archChip);
   }
 
   if (item.item_type === 'event') {
@@ -2445,7 +2937,7 @@ function createItemCardElement(item, conflictInfo = null) {
     }
   }
 
-  if (!isDone && typeof item.confidence === 'number' && item.confidence < 0.5) {
+  if (!isInactive && typeof item.confidence === 'number' && item.confidence < 0.5) {
     const hintChip = document.createElement('span');
     hintChip.className = 'meta-chip meta-chip-review';
     hintChip.textContent = 'Double-check details';
@@ -2464,6 +2956,110 @@ function createItemCardElement(item, conflictInfo = null) {
     if (targetUrl) {
       metaRow.appendChild(viewBtn);
     }
+  }
+
+  // Phase 5: Calendar, `.ics`, and Todoist Sync Status & Action Pills
+  const googleJob = findSyncJob(item.id, 'google');
+  const todoistJob = findSyncJob(item.id, 'todoist');
+  const isSyncingGoogle = state.syncingKeys.has(`${item.id}:google`);
+  const isSyncingTodoist = state.syncingKeys.has(`${item.id}:todoist`);
+  const showCalendarTools = Boolean(item.due_date || item.item_type === 'event');
+
+  if (item.synced_to_calendar) {
+    const calDone = document.createElement('span');
+    calDone.className = 'meta-chip meta-chip-synced';
+    calDone.textContent = 'Calendar ✓';
+    metaRow.appendChild(calDone);
+  } else if (isSyncingGoogle) {
+    const calBusy = document.createElement('span');
+    calBusy.className = 'meta-chip';
+    calBusy.textContent = 'Syncing...';
+    metaRow.appendChild(calBusy);
+  } else if (googleJob?.status === 'pending') {
+    const calQueued = document.createElement('span');
+    calQueued.className = 'meta-chip';
+    calQueued.title = googleJob.last_error || 'Will retry automatically when online';
+    calQueued.textContent = 'Calendar queued';
+    metaRow.appendChild(calQueued);
+  } else if (googleJob?.status === 'failed' && !isInactive) {
+    const calRetry = document.createElement('button');
+    calRetry.type = 'button';
+    calRetry.className = 'link-pill sync-pill-warn';
+    calRetry.dataset.action = 'sync-google';
+    calRetry.dataset.id = item.id;
+    calRetry.title = googleJob.last_error || 'Calendar sync failed — click to retry';
+    calRetry.textContent = 'Calendar retry';
+    metaRow.appendChild(calRetry);
+  } else if (!isInactive && showCalendarTools) {
+    const calBtn = document.createElement('button');
+    calBtn.type = 'button';
+    calBtn.className = 'link-pill link-pill-subtle';
+    calBtn.dataset.action = 'calendar-action';
+    calBtn.dataset.id = item.id;
+    calBtn.title = state.googleAuthStatus.connected
+      ? 'Push directly to Google Calendar'
+      : 'Open pre-filled event in Google Calendar';
+    calBtn.textContent = state.googleAuthStatus.connected ? 'Calendar +' : 'Calendar ↗';
+    metaRow.appendChild(calBtn);
+  }
+
+  if (!isInactive && showCalendarTools) {
+    const icsBtn = document.createElement('button');
+    icsBtn.type = 'button';
+    icsBtn.className = 'link-pill link-pill-subtle';
+    icsBtn.dataset.action = 'download-ics';
+    icsBtn.dataset.id = item.id;
+    icsBtn.title = 'Download RFC 5545 .ics calendar file';
+    icsBtn.textContent = '.ics';
+    metaRow.appendChild(icsBtn);
+  }
+
+  if (item.synced_to_todoist) {
+    const tdDone = document.createElement('span');
+    tdDone.className = 'meta-chip meta-chip-synced';
+    tdDone.textContent = 'Todoist ✓';
+    metaRow.appendChild(tdDone);
+  } else if (isSyncingTodoist) {
+    const tdBusy = document.createElement('span');
+    tdBusy.className = 'meta-chip';
+    tdBusy.textContent = 'Syncing...';
+    metaRow.appendChild(tdBusy);
+  } else if (todoistJob?.status === 'pending') {
+    const tdQueued = document.createElement('span');
+    tdQueued.className = 'meta-chip';
+    tdQueued.title = todoistJob.last_error || 'Will retry automatically when online';
+    tdQueued.textContent = 'Todoist queued';
+    metaRow.appendChild(tdQueued);
+  } else if (todoistJob?.status === 'failed' && !isInactive) {
+    const tdRetry = document.createElement('button');
+    tdRetry.type = 'button';
+    tdRetry.className = 'link-pill sync-pill-warn';
+    tdRetry.dataset.action = 'sync-todoist';
+    tdRetry.dataset.id = item.id;
+    tdRetry.title = todoistJob.last_error || 'Todoist sync failed — click to retry';
+    tdRetry.textContent = 'Todoist retry';
+    metaRow.appendChild(tdRetry);
+  } else if (!isInactive && item.item_type !== 'event') {
+    const tdBtn = document.createElement('button');
+    tdBtn.type = 'button';
+    tdBtn.className = 'link-pill link-pill-subtle';
+    tdBtn.dataset.action = 'sync-todoist';
+    tdBtn.dataset.id = item.id;
+    tdBtn.title = state.todoistAuthStatus.connected
+      ? 'Push task to Todoist (API v1)'
+      : 'Configure Todoist in Preferences';
+    tdBtn.textContent = 'Todoist +';
+    metaRow.appendChild(tdBtn);
+  }
+
+  if (isArchived) {
+    const restoreBtn = document.createElement('button');
+    restoreBtn.type = 'button';
+    restoreBtn.className = 'link-pill';
+    restoreBtn.dataset.action = 'restore-item';
+    restoreBtn.dataset.id = item.id;
+    restoreBtn.textContent = 'Restore';
+    metaRow.appendChild(restoreBtn);
   }
 
   if (metaRow.childElementCount > 0) {
@@ -2528,9 +3124,18 @@ function renderRecallView(conflictMap = new Map()) {
   dom.recallCount.textContent = String(context.badgeCount);
   dom.recallCount.hidden = context.badgeCount === 0;
 
-  // Apply search + quick filter pills
+  // Apply search + quick filter pills (including Phase 5 Archived filter)
   const query = state.recallQuery.trim().toLowerCase();
   const matchesFilter = (item) => {
+    if (state.recallFilter === 'archived') {
+      if (item.status !== 'archived') {
+        return false;
+      }
+    } else if (item.status === 'archived' && !query) {
+      // Hide archived items from default browsable Recall unless searching or filtering Archived
+      return false;
+    }
+
     if (state.recallFilter === 'open' && item.status !== 'open') {
       return false;
     }
@@ -2697,14 +3302,15 @@ function renderBriefingView(openItems, doneItems, conflictMap) {
  */
 function renderAllViews() {
   const allItems = state.items;
-  const openItems = allItems.filter((item) => item.status === 'open');
-  const doneItems = allItems.filter((item) => item.status === 'done');
+  const activeItems = allItems.filter((item) => item.status !== 'archived');
+  const openItems = activeItems.filter((item) => item.status === 'open');
+  const doneItems = activeItems.filter((item) => item.status === 'done');
   const conflictMap = analyzeOpenSetConflicts(openItems);
 
   dom.briefingCount.textContent = String(openItems.length);
   dom.briefingCount.hidden = openItems.length === 0;
 
-  // 1. Clip "Up Next" list
+  // 1. Clip "Up Next" list (open + recently done; archived items live cleanly in Recall -> Archived)
   if (openItems.length > 0) {
     dom.clipSavedSummary.textContent =
       openItems.length === 1 ? '1 open' : `${openItems.length} open`;
@@ -2715,14 +3321,14 @@ function renderAllViews() {
   }
 
   dom.clipItemsList.replaceChildren();
-  if (!allItems.length) {
+  if (!activeItems.length) {
     const emptyClip = document.createElement('div');
     emptyClip.className = 'empty-list';
     emptyClip.textContent = 'Nothing up next. Type a quick reminder above or scan a page.';
     dom.clipItemsList.appendChild(emptyClip);
   } else {
     const clipFrag = document.createDocumentFragment();
-    for (const item of allItems) {
+    for (const item of activeItems) {
       clipFrag.appendChild(createItemCardElement(item, conflictMap.get(item.id) || null));
     }
     dom.clipItemsList.appendChild(clipFrag);
@@ -2745,8 +3351,77 @@ function renderAllViews() {
 }
 
 async function refreshItemsFromDB() {
-  state.items = await getAllItems();
+  const [items, syncQueue] = await Promise.all([
+    getAllItems(),
+    getAllSyncQueueEntries()
+  ]);
+  state.items = items;
+  state.syncQueue = syncQueue;
   renderAllViews();
+}
+
+/**
+ * Safeguard #2: Dispatches an external sync job exclusively to `background.js`
+ * (`SYNC_ITEM`) so the single-context mutex serializes all API requests.
+ *
+ * @param {string} itemId
+ * @param {'google' | 'todoist'} service
+ */
+async function triggerBackgroundItemSync(itemId, service) {
+  const syncKey = `${itemId}:${service}`;
+  if (state.syncingKeys.has(syncKey)) {
+    return;
+  }
+
+  state.syncingKeys.add(syncKey);
+  renderAllViews();
+
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: 'SYNC_ITEM',
+      itemId,
+      service
+    });
+
+    await refreshItemsFromDB();
+
+    if (res?.job?.status === 'failed' && res.job.last_error) {
+      if (state.activeTab === 'clip') {
+        showFormFeedback(res.job.last_error, true);
+      }
+    } else if (res?.job?.status === 'pending') {
+      if (state.activeTab === 'clip') {
+        showFormFeedback('Offline — queued for automatic sync retry.');
+      }
+    }
+  } catch (error) {
+    if (state.activeTab === 'clip') {
+      showFormFeedback(error?.message || 'Unable to trigger sync.', true);
+    }
+  } finally {
+    state.syncingKeys.delete(syncKey);
+    renderAllViews();
+  }
+}
+
+function openPreferencesSection(section) {
+  dom.settingsPanel.hidden = false;
+  dom.settingsToggle.setAttribute('aria-expanded', 'true');
+
+  if (section === 'todoist') {
+    dom.todoistConfigFields.hidden = false;
+    dom.toggleTodoistConfigBtn.textContent = 'Hide';
+    showTransientFeedback(
+      dom.todoistFeedback,
+      'Paste your Todoist API token (or connect OAuth) to push tasks in 1 tap.'
+    );
+    dom.settingTodoistToken.focus();
+  } else if (section === 'google') {
+    dom.googleConfigFields.hidden = false;
+    dom.toggleGoogleConfigBtn.textContent = 'Hide';
+    dom.settingGoogleClientId.focus();
+  }
+  refreshSyncAccountsUI();
 }
 
 async function handleFormSubmit(event) {
@@ -2879,6 +3554,70 @@ async function handleItemListAction(event) {
     return;
   }
 
+  const restoreBtn = target.closest('button[data-action="restore-item"]');
+  if (restoreBtn) {
+    const id = restoreBtn.dataset.id;
+    try {
+      await updateItem(id, { status: 'open' });
+      notifyBadgesChanged();
+      await refreshItemsFromDB();
+    } catch (error) {
+      console.error('[Mike Ross] Failed to restore archived item:', error);
+    }
+    return;
+  }
+
+  const downloadIcsBtn = target.closest('button[data-action="download-ics"]');
+  if (downloadIcsBtn) {
+    const item = state.items.find((entry) => entry.id === downloadIcsBtn.dataset.id);
+    if (item) {
+      downloadItemAsICS(item);
+    }
+    return;
+  }
+
+  const calendarActionBtn = target.closest('button[data-action="calendar-action"]');
+  if (calendarActionBtn) {
+    const item = state.items.find((entry) => entry.id === calendarActionBtn.dataset.id);
+    if (!item) {
+      return;
+    }
+    if (state.googleAuthStatus.connected) {
+      await triggerBackgroundItemSync(item.id, 'google');
+    } else {
+      openVerifiedDeepLink(buildGoogleCalendarTemplateUrl(item));
+    }
+    return;
+  }
+
+  const syncGoogleBtn = target.closest('button[data-action="sync-google"]');
+  if (syncGoogleBtn) {
+    const item = state.items.find((entry) => entry.id === syncGoogleBtn.dataset.id);
+    if (!item) {
+      return;
+    }
+    if (!state.googleAuthStatus.connected) {
+      openPreferencesSection('google');
+      return;
+    }
+    await triggerBackgroundItemSync(item.id, 'google');
+    return;
+  }
+
+  const syncTodoistBtn = target.closest('button[data-action="sync-todoist"]');
+  if (syncTodoistBtn) {
+    const item = state.items.find((entry) => entry.id === syncTodoistBtn.dataset.id);
+    if (!item) {
+      return;
+    }
+    if (!state.todoistAuthStatus.connected) {
+      openPreferencesSection('todoist');
+      return;
+    }
+    await triggerBackgroundItemSync(item.id, 'todoist');
+    return;
+  }
+
   const deleteBtn = target.closest('button[data-action="delete-item"]');
   if (deleteBtn) {
     const id = deleteBtn.dataset.id;
@@ -2912,6 +3651,9 @@ function bindEvents() {
     dom.settingsToggle.setAttribute('aria-expanded', String(willOpen));
     if (willOpen) {
       refreshRouterAndPermissionUI();
+      refreshSyncAccountsUI();
+    } else {
+      dom.wipeConfirmBox.hidden = true;
     }
   });
 
@@ -2951,6 +3693,49 @@ function bindEvents() {
 
   dom.saveByokBtn.addEventListener('click', handleSaveBYOKClick);
   dom.grantByokBtn.addEventListener('click', handleGrantBYOKClick);
+
+  // Phase 5 Preferences bindings: Google Calendar, Todoist, Lifecycle, Export & Wipe
+  dom.toggleGoogleConfigBtn.addEventListener('click', () => {
+    const willShow = dom.googleConfigFields.hidden;
+    dom.googleConfigFields.hidden = !willShow;
+    dom.toggleGoogleConfigBtn.textContent = willShow ? 'Hide' : 'Setup';
+  });
+  dom.connectGoogleBtn.addEventListener('click', handleConnectGoogleClick);
+  dom.disconnectGoogleBtn.addEventListener('click', handleDisconnectGoogleClick);
+
+  dom.toggleTodoistConfigBtn.addEventListener('click', () => {
+    const willShow = dom.todoistConfigFields.hidden;
+    dom.todoistConfigFields.hidden = !willShow;
+    dom.toggleTodoistConfigBtn.textContent = willShow ? 'Hide' : 'Setup';
+  });
+  dom.saveTodoistTokenBtn.addEventListener('click', handleSaveTodoistTokenClick);
+  dom.connectTodoistOAuthBtn.addEventListener('click', handleConnectTodoistOAuthClick);
+  dom.disconnectTodoistBtn.addEventListener('click', handleDisconnectTodoistClick);
+
+  dom.settingAutoDeleteArchived.addEventListener('change', async () => {
+    state.settings = await saveSettings({
+      auto_delete_archived: dom.settingAutoDeleteArchived.checked
+    });
+  });
+
+  dom.exportJsonBtn.addEventListener('click', handleExportJsonClick);
+  dom.wipeDataBtn.addEventListener('click', () => {
+    dom.wipeConfirmBox.hidden = !dom.wipeConfirmBox.hidden;
+  });
+  dom.cancelWipeBtn.addEventListener('click', () => {
+    dom.wipeConfirmBox.hidden = true;
+  });
+  dom.confirmWipeBtn.addEventListener('click', handleConfirmWipeClick);
+
+  if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+    chrome.runtime.onMessage.addListener((message) => {
+      if (message?.type === 'SYNC_STATE_UPDATED') {
+        refreshSyncAccountsUI().catch(() => {});
+        refreshItemsFromDB().catch(() => {});
+      }
+      return false;
+    });
+  }
 
   // Scan Page controls
   dom.scanPageBtn.addEventListener('click', handleScanPageClick);
@@ -3120,7 +3905,11 @@ async function initPopup() {
     dom.settingByokModel.value = state.settings.byok_model || '';
     dom.settingByokKey.value = state.settings.byok_api_key || '';
     dom.byokConfigFields.hidden = !state.settings.byok_enabled;
+    dom.settingGoogleClientId.value = state.settings.google_client_id || '';
+    dom.settingTodoistClientId.value = state.settings.todoist_client_id || '';
+    dom.settingAutoDeleteArchived.checked = Boolean(state.settings.auto_delete_archived);
 
+    await refreshSyncAccountsUI();
     await syncBasicActiveTabContext();
     await refreshItemsFromDB();
 

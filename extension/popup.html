@@ -144,6 +144,161 @@
 
           <p id="byok-feedback" class="form-feedback" hidden></p>
         </div>
+
+        <div class="settings-divider"></div>
+
+        <!-- Phase 5: Google Calendar Sync -->
+        <div class="settings-row">
+          <div>
+            <div class="settings-title">Google Calendar</div>
+            <div class="settings-sub">Instant link &amp; .ics, or direct API sync</div>
+          </div>
+          <div class="settings-inline-actions">
+            <span id="google-status-badge" class="status-pill status-pill-muted">Link &amp; .ics</span>
+            <button type="button" id="toggle-google-config-btn" class="text-btn text-btn-navy">
+              Setup
+            </button>
+          </div>
+        </div>
+
+        <div id="google-config-fields" class="byok-fields" hidden>
+          <p id="google-config-note" class="settings-helper-note">
+            Every dated item supports 1-tap Calendar links and .ics files with zero sign-in. Optional: connect OAuth for direct background push.
+          </p>
+
+          <div id="google-client-id-group" class="field-group">
+            <label for="setting-google-client-id" class="field-label">OAuth Client ID (optional)</label>
+            <input
+              id="setting-google-client-id"
+              type="text"
+              class="input-control"
+              autocomplete="off"
+              placeholder="123456789-abc.apps.googleusercontent.com"
+            >
+            <span id="google-redirect-hint" class="redirect-uri-hint"></span>
+          </div>
+
+          <div class="byok-footer">
+            <span id="google-perm-badge" class="status-pill status-pill-muted">Zero-auth ready</span>
+            <div class="byok-actions">
+              <button type="button" id="disconnect-google-btn" class="text-btn" hidden>
+                Disconnect
+              </button>
+              <button type="button" id="connect-google-btn" class="btn btn-primary btn-pill btn-xs">
+                Connect Google
+              </button>
+            </div>
+          </div>
+
+          <p id="google-feedback" class="form-feedback" hidden></p>
+        </div>
+
+        <div class="settings-divider"></div>
+
+        <!-- Phase 5: Todoist API v1 Sync -->
+        <div class="settings-row">
+          <div>
+            <div class="settings-title">Todoist sync</div>
+            <div class="settings-sub">Push tasks via Todoist API v1</div>
+          </div>
+          <div class="settings-inline-actions">
+            <span id="todoist-status-badge" class="status-pill status-pill-muted">Not connected</span>
+            <button type="button" id="toggle-todoist-config-btn" class="text-btn text-btn-navy">
+              Setup
+            </button>
+          </div>
+        </div>
+
+        <div id="todoist-config-fields" class="byok-fields" hidden>
+          <div class="field-group">
+            <label for="setting-todoist-token" class="field-label">Personal API Token (instant)</label>
+            <div class="inline-input-row">
+              <input
+                id="setting-todoist-token"
+                type="password"
+                class="input-control"
+                autocomplete="off"
+                placeholder="Paste Todoist API token..."
+              >
+              <button type="button" id="save-todoist-token-btn" class="btn btn-primary btn-pill btn-xs">
+                Save token
+              </button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="setting-todoist-client-id" class="field-label">Or OAuth 2.0 PKCE Client ID</label>
+            <div class="inline-input-row">
+              <input
+                id="setting-todoist-client-id"
+                type="text"
+                class="input-control"
+                autocomplete="off"
+                placeholder="Todoist app client_id"
+              >
+              <button type="button" id="connect-todoist-oauth-btn" class="btn btn-secondary btn-pill btn-xs">
+                Connect OAuth
+              </button>
+            </div>
+            <span id="todoist-redirect-hint" class="redirect-uri-hint"></span>
+          </div>
+
+          <div class="byok-footer">
+            <span id="todoist-perm-badge" class="status-pill status-pill-muted">Not configured</span>
+            <div class="byok-actions">
+              <button type="button" id="disconnect-todoist-btn" class="text-btn" hidden>
+                Disconnect
+              </button>
+            </div>
+          </div>
+
+          <p id="todoist-feedback" class="form-feedback" hidden></p>
+        </div>
+
+        <div class="settings-divider"></div>
+
+        <!-- Phase 5: 30-Day Lifecycle -->
+        <div class="settings-row">
+          <div>
+            <div class="settings-title">Auto-delete after 30 days</div>
+            <div class="settings-sub">Off keeps old done items in Archived</div>
+          </div>
+          <input id="setting-auto-delete-archived" type="checkbox" class="ios-switch" aria-label="Auto-delete completed items after 30 days">
+        </div>
+
+        <div class="settings-divider"></div>
+
+        <!-- Phase 5: Data Export & Two-Step Full Wipe -->
+        <div class="settings-row">
+          <div>
+            <div class="settings-title">Your local data</div>
+            <div class="settings-sub">100% stored in this browser</div>
+          </div>
+          <div class="byok-actions">
+            <button type="button" id="export-json-btn" class="btn btn-secondary btn-pill btn-xs">
+              Export JSON
+            </button>
+            <button type="button" id="wipe-data-btn" class="btn btn-danger-outline btn-pill btn-xs">
+              Delete all
+            </button>
+          </div>
+        </div>
+
+        <div id="wipe-confirm-box" class="wipe-confirm-box" hidden>
+          <p class="wipe-confirm-copy">
+            Permanently erase all saved commitments, sync queue history, and local API keys?
+          </p>
+          <div class="wipe-confirm-actions">
+            <button type="button" id="cancel-wipe-btn" class="btn btn-secondary btn-pill btn-xs">
+              Cancel
+            </button>
+            <button type="button" id="confirm-wipe-btn" class="btn btn-danger btn-pill btn-xs">
+              Confirm Wipe
+            </button>
+          </div>
+        </div>
+
+        <p id="settings-data-feedback" class="form-feedback settings-bottom-feedback" hidden></p>
       </div>
     </section>
 
@@ -481,7 +636,8 @@
           <button type="button" class="filter-pill is-active" data-recall-filter="all">All</button>
           <button type="button" class="filter-pill" data-recall-filter="open">Open</button>
           <button type="button" class="filter-pill" data-recall-filter="event">Events</button>
-          <button type="button" class="filter-pill" data-recall-filter="high">High priority</button>
+          <button type="button" class="filter-pill" data-recall-filter="high">High</button>
+          <button type="button" class="filter-pill" data-recall-filter="archived">Archived</button>
         </div>
 
         <div id="recall-items-list" class="items-list"></div>

@@ -1,13 +1,15 @@
 /**
- * Project Mike Ross — MV3 Background Service Worker (Phase 4: Badge Radar + Atomic Crop)
+ * Project Mike Ross — MV3 Background Service Worker (Phase 5: Complete)
  *
  * Responsibilities:
  * - Non-destructively merge `DEFAULT_SETTINGS` with existing `chrome.storage.local`
  *   settings on install/reload and initialize `MikeRossDB` v1.
  * - Maintain per-tab Silk Navy (`#1E3A5F`) toolbar badge counts (`settings.auto_badge`).
- * - Safeguard #1 & #3: Atomically capture & crop user-selected tab regions on
- *   `OffscreenCanvas` (DPR-scaled, JPEG-compressed into RAM-only `chrome.storage.session`),
- *   attempt `chrome.action.openPopup()`, and never persist raw image bytes to disk.
+ * - Atomically capture & crop user-selected tab regions on `OffscreenCanvas` into
+ *   RAM-only `chrome.storage.session` (zero raw image bytes persisted to disk).
+ * - Safeguard #1 & #2: Execute interactive Google Calendar / Todoist PKCE OAuth flows
+ *   and serialize all external API syncs + `chrome.alarms` / `online` queue flushes.
+ * - Run daily 30-day archival maintenance and Safeguard #4 non-blocking full wipe.
  */
 
 import {
@@ -15,8 +17,25 @@ import {
   getOpenItemsForContext,
   getSettings,
   normalizePageMatchKey,
-  openDB
+  openDB,
+  runStaleItemsMaintenance,
+  wipeAllIndexedDBStores
 } from './utils/db.js';
+import {
+  connectGoogleCalendarInteractive,
+  disconnectGoogleCalendar
+} from './utils/google_calendar.js';
+import {
+  clearAllSyncRetryTimers,
+  DAILY_MAINTENANCE_ALARM,
+  enqueueAndSyncItem,
+  flushSyncQueue,
+  SYNC_RETRY_ALARM
+} from './utils/sync_queue.js';
+import {
+  connectTodoistOAuthInteractive,
+  disconnectTodoist
+} from './utils/todoist.js';
 
 const BADGE_BG_COLOR = '#1E3A5F';
 const BADGE_TEXT_COLOR = '#FFFFFF';
@@ -279,6 +298,78 @@ async function refreshAllActiveTabBadges() {
   }
 }
 
+/**
+ * Broadcasts a lightweight state-update ping so an open popup refreshes sync chips live.
+ */
+function broadcastSyncStateUpdated() {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      chrome.runtime.sendMessage({ type: 'SYNC_STATE_UPDATED' }).catch(() => {});
+    }
+  } catch {
+    // Ignore when popup is closed
+  }
+}
+
+/**
+ * Registers the recurring 24-hour maintenance alarm for 30-day item archival.
+ */
+function ensureDailyMaintenanceAlarm() {
+  if (typeof chrome !== 'undefined' && chrome.alarms?.create) {
+    chrome.alarms.create(DAILY_MAINTENANCE_ALARM, {
+      periodInMinutes: 1440
+    });
+  }
+}
+
+/**
+ * Runs 30-day archival (or opt-in deletion) maintenance on completed items.
+ */
+async function runDailyMaintenanceCheck() {
+  try {
+    const settings = await getSettings();
+    const { archivedCount, deletedCount } = await runStaleItemsMaintenance({
+      maxAgeDays: Number(settings.auto_archive_days) || 30,
+      deleteInstead: Boolean(settings.auto_delete_archived)
+    });
+    if (archivedCount > 0 || deletedCount > 0) {
+      await refreshAllActiveTabBadges();
+      broadcastSyncStateUpdated();
+    }
+  } catch (error) {
+    console.warn('[Mike Ross] Daily archival maintenance check skipped:', error?.message || error);
+  }
+}
+
+/**
+ * Safeguard #4: Non-blocking full local wipe:
+ * - Clears `items` and `sync_queue` via `objectStore.clear()` (never `deleteDatabase()`)
+ * - Clears `chrome.storage.session`, cached OAuth tokens, and sync retry alarms
+ * - Clears `chrome.storage.local` and immediately re-seeds `DEFAULT_SETTINGS`
+ * - Clears toolbar badges across all tabs
+ *
+ * @returns {Promise<typeof DEFAULT_SETTINGS>}
+ */
+async function handleWipeAllLocalData() {
+  await clearAllSyncRetryTimers();
+  await disconnectGoogleCalendar().catch(() => {});
+  await disconnectTodoist().catch(() => {});
+  await wipeAllIndexedDBStores();
+
+  if (chrome.storage?.session) {
+    await chrome.storage.session.clear().catch(() => {});
+  }
+
+  const freshSettings = { ...DEFAULT_SETTINGS };
+  await chrome.storage.local.clear();
+  await chrome.storage.local.set({ settings: freshSettings });
+
+  ensureDailyMaintenanceAlarm();
+  await refreshAllActiveTabBadges();
+  broadcastSyncStateUpdated();
+  return freshSettings;
+}
+
 async function initializeExtension() {
   try {
     const stored = await chrome.storage.local.get('settings');
@@ -289,19 +380,43 @@ async function initializeExtension() {
     await chrome.storage.local.set({ settings: mergedSettings });
 
     await openDB();
+    ensureDailyMaintenanceAlarm();
+    await runDailyMaintenanceCheck();
     await refreshAllActiveTabBadges();
+    await flushSyncQueue({ onStateChanged: broadcastSyncStateUpdated });
   } catch (error) {
     console.error('[Mike Ross] Service worker initialization error:', error);
   }
 }
 
-// MV3 requirement: register all chrome.* event listeners synchronously at top level.
+// MV3 requirement: register all chrome.* and worker event listeners synchronously at top level.
 chrome.runtime.onInstalled.addListener(() => {
   initializeExtension();
 });
 
 chrome.runtime.onStartup.addListener(() => {
+  ensureDailyMaintenanceAlarm();
+  runDailyMaintenanceCheck();
   refreshAllActiveTabBadges();
+  flushSyncQueue({ onStateChanged: broadcastSyncStateUpdated }).catch(() => {});
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (!alarm?.name) {
+    return;
+  }
+  if (alarm.name === SYNC_RETRY_ALARM) {
+    flushSyncQueue({ onStateChanged: broadcastSyncStateUpdated }).catch(() => {});
+  } else if (alarm.name === DAILY_MAINTENANCE_ALARM) {
+    runDailyMaintenanceCheck();
+  }
+});
+
+self.addEventListener('online', () => {
+  flushSyncQueue({
+    forceImmediate: true,
+    onStateChanged: broadcastSyncStateUpdated
+  }).catch(() => {});
 });
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {
@@ -355,6 +470,80 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .then((res) => sendResponse(res))
       .catch((err) =>
         sendResponse({ ok: false, popupOpened: false, error: err?.message || 'Crop error' })
+      );
+    return true;
+  }
+
+  if (message.type === 'SYNC_ITEM') {
+    enqueueAndSyncItem(message.itemId, message.service, {
+      onStateChanged: broadcastSyncStateUpdated
+    })
+      .then((result) => sendResponse({ ok: true, ...result }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Sync error' }));
+    return true;
+  }
+
+  if (message.type === 'FLUSH_SYNC_QUEUE') {
+    flushSyncQueue({
+      forceImmediate: Boolean(message.forceImmediate),
+      onStateChanged: broadcastSyncStateUpdated
+    })
+      .then(() => sendResponse({ ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Queue flush error' }));
+    return true;
+  }
+
+  if (message.type === 'CONNECT_GOOGLE_CALENDAR') {
+    getSettings()
+      .then((settings) => connectGoogleCalendarInteractive(settings))
+      .then((res) => {
+        broadcastSyncStateUpdated();
+        sendResponse(res);
+      })
+      .catch((err) =>
+        sendResponse({ ok: false, error: err?.message || 'Google Calendar connection failed.' })
+      );
+    return true;
+  }
+
+  if (message.type === 'DISCONNECT_GOOGLE_CALENDAR') {
+    disconnectGoogleCalendar()
+      .then(() => {
+        broadcastSyncStateUpdated();
+        sendResponse({ ok: true });
+      })
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Disconnect failed.' }));
+    return true;
+  }
+
+  if (message.type === 'CONNECT_TODOIST_OAUTH') {
+    getSettings()
+      .then((settings) => connectTodoistOAuthInteractive(settings))
+      .then((res) => {
+        broadcastSyncStateUpdated();
+        sendResponse(res);
+      })
+      .catch((err) =>
+        sendResponse({ ok: false, error: err?.message || 'Todoist OAuth connection failed.' })
+      );
+    return true;
+  }
+
+  if (message.type === 'DISCONNECT_TODOIST') {
+    disconnectTodoist()
+      .then(() => {
+        broadcastSyncStateUpdated();
+        sendResponse({ ok: true });
+      })
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Disconnect failed.' }));
+    return true;
+  }
+
+  if (message.type === 'WIPE_ALL_LOCAL_DATA') {
+    handleWipeAllLocalData()
+      .then((freshSettings) => sendResponse({ ok: true, settings: freshSettings }))
+      .catch((err) =>
+        sendResponse({ ok: false, error: err?.message || 'Unable to wipe local data.' })
       );
     return true;
   }

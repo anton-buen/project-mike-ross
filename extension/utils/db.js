@@ -19,17 +19,21 @@ export const STORES = Object.freeze({
 });
 
 /**
- * Default `chrome.storage.local` settings contract (Section 4.2 + offline test toggle).
+ * Default `chrome.storage.local` settings contract (Section 4.2 + Phase 5 lifecycle & OAuth client IDs).
  */
 export const DEFAULT_SETTINGS = Object.freeze({
   default_priority: 'medium',
   default_tags: [],
   auto_badge: true,
+  auto_archive_days: 30,
+  auto_delete_archived: false,
   force_offline_parser: false,
   byok_enabled: false,
   byok_endpoint: '',
   byok_model: '',
-  byok_api_key: ''
+  byok_api_key: '',
+  google_client_id: '',
+  todoist_client_id: ''
 });
 
 const VALID_CAPTURE_TYPES = new Set(['page_scan', 'screenshot', 'voice', 'text']);
@@ -328,6 +332,28 @@ export function normalizeItemRecord(input = {}, existing = null) {
     : 1.0;
   const confidence = Math.min(1, Math.max(0, Number(rawConfidence.toFixed(2))));
 
+  const createdAt =
+    existing?.created_at ||
+    (typeof merged.created_at === 'string' && merged.created_at
+      ? merged.created_at
+      : new Date().toISOString());
+
+  let completedAt = null;
+  if (status === 'done') {
+    if (existing?.status === 'done' && existing?.completed_at) {
+      completedAt = existing.completed_at;
+    } else if (typeof merged.completed_at === 'string' && merged.completed_at) {
+      completedAt = merged.completed_at;
+    } else {
+      completedAt = new Date().toISOString();
+    }
+  } else if (status === 'archived') {
+    completedAt =
+      (typeof merged.completed_at === 'string' && merged.completed_at) ||
+      existing?.completed_at ||
+      null;
+  }
+
   return {
     id: existing?.id || (typeof merged.id === 'string' && merged.id ? merged.id : crypto.randomUUID()),
     capture_type: captureType,
@@ -350,7 +376,8 @@ export function normalizeItemRecord(input = {}, existing = null) {
     synced_to_todoist: Boolean(merged.synced_to_todoist),
     calendar_event_id: typeof merged.calendar_event_id === 'string' && merged.calendar_event_id ? merged.calendar_event_id : null,
     todoist_task_id: typeof merged.todoist_task_id === 'string' && merged.todoist_task_id ? merged.todoist_task_id : null,
-    created_at: existing?.created_at || (typeof merged.created_at === 'string' && merged.created_at ? merged.created_at : new Date().toISOString())
+    completed_at: completedAt,
+    created_at: createdAt
   };
 }
 
@@ -679,7 +706,8 @@ export async function updateItem(id, updates) {
 }
 
 /**
- * Permanently deletes an item from `MikeRossDB.items`.
+ * Permanently deletes an item from `MikeRossDB.items` AND removes any
+ * associated `sync_queue` entries in the same atomic transaction.
  *
  * @param {string} id
  * @returns {Promise<void>}
@@ -691,12 +719,189 @@ export async function deleteItem(id) {
   const db = await openDB();
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORES.ITEMS, 'readwrite');
+    const tx = db.transaction([STORES.ITEMS, STORES.SYNC_QUEUE], 'readwrite');
     tx.objectStore(STORES.ITEMS).delete(id);
+
+    const syncStore = tx.objectStore(STORES.SYNC_QUEUE);
+    const cursorReq = syncStore.openCursor();
+    cursorReq.onsuccess = () => {
+      const cursor = cursorReq.result;
+      if (cursor) {
+        if (cursor.value?.item_id === id) {
+          cursor.delete();
+        }
+        cursor.continue();
+      }
+    };
 
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error || new Error('Failed to delete item from IndexedDB.'));
     tx.onabort = () => reject(tx.error || new Error('IndexedDB delete transaction aborted.'));
+  });
+}
+
+/**
+ * Retrieves all records from `MikeRossDB.sync_queue`.
+ *
+ * @returns {Promise<Array<Record<string, any>>>}
+ */
+export async function getAllSyncQueueEntries() {
+  const db = await openDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORES.SYNC_QUEUE, 'readonly');
+    const req = tx.objectStore(STORES.SYNC_QUEUE).getAll();
+
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error || new Error('Failed to read sync_queue.'));
+  });
+}
+
+/**
+ * Phase 5: Runs 30-day automatic lifecycle maintenance on completed items:
+ * - Default (`deleteInstead = false`): transitions `done` items older than `maxAgeDays`
+ *   to non-destructive `status: 'archived'`.
+ * - Opt-in (`deleteInstead = true`): permanently removes `done` and `archived` items
+ *   older than `maxAgeDays` (plus any associated `sync_queue` rows).
+ *
+ * @param {{
+ *   maxAgeDays?: number,
+ *   deleteInstead?: boolean,
+ *   now?: Date
+ * }} [options]
+ * @returns {Promise<{ archivedCount: number, deletedCount: number }>}
+ */
+export async function runStaleItemsMaintenance(options = {}) {
+  const maxAgeDays =
+    typeof options.maxAgeDays === 'number' && options.maxAgeDays > 0
+      ? options.maxAgeDays
+      : 30;
+  const deleteInstead = Boolean(options.deleteInstead);
+  const nowMs = (options.now instanceof Date ? options.now : new Date()).getTime();
+  const cutoffMs = nowMs - maxAgeDays * 86400000;
+
+  const db = await openDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORES.ITEMS, STORES.SYNC_QUEUE], 'readwrite');
+    const itemsStore = tx.objectStore(STORES.ITEMS);
+    const syncStore = tx.objectStore(STORES.SYNC_QUEUE);
+
+    let archivedCount = 0;
+    let deletedCount = 0;
+    const deletedIds = new Set();
+
+    const req = itemsStore.getAll();
+    req.onsuccess = () => {
+      const all = req.result || [];
+      for (const item of all) {
+        if (!item) {
+          continue;
+        }
+        const isEligibleStatus = deleteInstead
+          ? item.status === 'done' || item.status === 'archived'
+          : item.status === 'done';
+        if (!isEligibleStatus) {
+          continue;
+        }
+
+        const stamp = Date.parse(item.completed_at || item.created_at || '');
+        if (!Number.isFinite(stamp) || stamp > cutoffMs) {
+          continue;
+        }
+
+        if (deleteInstead) {
+          itemsStore.delete(item.id);
+          deletedIds.add(item.id);
+          deletedCount += 1;
+        } else {
+          itemsStore.put({
+            ...item,
+            status: 'archived'
+          });
+          archivedCount += 1;
+        }
+      }
+
+      if (deletedIds.size > 0) {
+        const syncCursorReq = syncStore.openCursor();
+        syncCursorReq.onsuccess = () => {
+          const cursor = syncCursorReq.result;
+          if (cursor) {
+            if (deletedIds.has(cursor.value?.item_id)) {
+              cursor.delete();
+            }
+            cursor.continue();
+          }
+        };
+      }
+    };
+
+    tx.oncomplete = () => resolve({ archivedCount, deletedCount });
+    tx.onerror = () => reject(tx.error || new Error('Maintenance transaction failed.'));
+    tx.onabort = () => reject(tx.error || new Error('Maintenance transaction aborted.'));
+  });
+}
+
+/**
+ * Builds a portable, secret-sanitized JSON backup object for **Export JSON**.
+ * Never exports `byok_api_key` or OAuth access tokens.
+ *
+ * @returns {Promise<Record<string, any>>}
+ */
+export async function buildSanitizedExportPayload() {
+  const [items, syncQueue, rawSettings] = await Promise.all([
+    getAllItems(),
+    getAllSyncQueueEntries(),
+    getSettings()
+  ]);
+
+  const sanitizedSettings = {
+    default_priority: rawSettings.default_priority,
+    default_tags: rawSettings.default_tags,
+    auto_badge: rawSettings.auto_badge,
+    auto_archive_days: rawSettings.auto_archive_days,
+    auto_delete_archived: rawSettings.auto_delete_archived,
+    force_offline_parser: rawSettings.force_offline_parser,
+    byok_enabled: Boolean(rawSettings.byok_enabled),
+    byok_endpoint: rawSettings.byok_endpoint || '',
+    byok_model: rawSettings.byok_model || ''
+  };
+
+  return {
+    schema: 'project-mike-ross-export',
+    version: '3.0.0',
+    exported_at: new Date().toISOString(),
+    counts: {
+      total_items: items.length,
+      open_items: items.filter((i) => i.status === 'open').length,
+      done_items: items.filter((i) => i.status === 'done').length,
+      archived_items: items.filter((i) => i.status === 'archived').length
+    },
+    settings: sanitizedSettings,
+    items,
+    sync_queue: syncQueue
+  };
+}
+
+/**
+ * Safeguard #4: Clears `items` and `sync_queue` via an atomic `readwrite`
+ * `objectStore.clear()` transaction (never `indexedDB.deleteDatabase()`, which
+ * triggers `onblocked` hangs when both popup and service worker hold connections).
+ *
+ * @returns {Promise<void>}
+ */
+export async function wipeAllIndexedDBStores() {
+  const db = await openDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORES.ITEMS, STORES.SYNC_QUEUE], 'readwrite');
+    tx.objectStore(STORES.ITEMS).clear();
+    tx.objectStore(STORES.SYNC_QUEUE).clear();
+
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Failed to clear MikeRossDB stores.'));
+    tx.onabort = () => reject(tx.error || new Error('MikeRossDB clear transaction aborted.'));
   });
 }
 
