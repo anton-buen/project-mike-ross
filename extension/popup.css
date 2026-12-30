@@ -2072,3 +2072,41 @@ body[data-ui-mode="omnibox"] .btn-save {
   outline: none;
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
+
+/* One-Time Microphone Permission Tab (`mic_permission.html`) */
+html.perm-html,
+body.perm-page {
+  width: 100%;
+  min-height: 100vh;
+  max-height: none;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background-color: var(--bg-canvas);
+}
+
+.perm-card {
+  width: 100%;
+  max-width: 360px;
+  padding: 24px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+
+.perm-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.perm-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+}

@@ -175,12 +175,13 @@
       <ul>
         <li><code>IndexedDB</code>: Stores structured task and event items along with your local offline sync retry queue.</li>
         <li><code>chrome.storage.local</code>: Stores your local extension preferences and any optional API keys or OAuth tokens you explicitly save.</li>
-        <li><code>chrome.storage.session</code>: Holds temporary, RAM-only scan drafts and cropped screenshot previews while you review them; cleared automatically when saved, discarded, or when Chrome closes.</li>
+        <li><code>chrome.storage.session</code>: Holds temporary, RAM-only scan drafts, cropped screenshot previews, and short-lived OAuth PKCE state while active; cleared automatically when saved, discarded, or when Chrome closes.</li>
+        <li><code>chrome.alarms</code>: Schedules local exponential-backoff sync retries and runs daily 30-day archival maintenance on completed items.</li>
       </ul>
 
       <h2>2. Webpage Reading, Screenshots, and Voice Input</h2>
       <ul>
-        <li><strong>On-Demand Page Scanning:</strong> Webpage text is read in-tab <em>only</em> when you explicitly click <strong>Scan this page</strong> or <strong>Select area</strong>. Ross does not inject persistent <code>&lt;all_urls&gt;</code> content scripts across your browsing sessions.</li>
+        <li><strong>On-Demand Page Scanning &amp; Area Capture:</strong> Webpage text or a selected region is accessed in-tab <em>only</em> when you explicitly click <strong>Scan this page</strong>, click the <strong>Crop</strong> button, or press the <code>Alt+Shift+C</code> (<code>MacCtrl+Shift+C</code>) quick-crop shortcut. Ross does not inject persistent <code>&lt;all_urls&gt;</code> content scripts across your browsing sessions.</li>
         <li><strong>Toolbar Page Badge:</strong> When enabled in Preferences, the background service worker compares the active tab's URL/domain locally against your saved items to show your open task count on the toolbar icon. Browsing history is never logged, stored, or transmitted anywhere.</li>
         <li><strong>Zero Raw Media Persistence:</strong> Cropped screenshot regions are processed in volatile memory and discarded immediately upon saving or clearing. Voice notes use your browser's built-in <code>SpeechRecognition</code> API to transcribe live text and never record or store raw audio files.</li>
       </ul>

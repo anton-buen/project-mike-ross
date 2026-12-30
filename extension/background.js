@@ -16,9 +16,11 @@ import {
   DEFAULT_SETTINGS,
   getOpenItemsForContext,
   getSettings,
+  normalizeDomain,
   normalizePageMatchKey,
   openDB,
   runStaleItemsMaintenance,
+  stripTextDirective,
   wipeAllIndexedDBStores
 } from './utils/db.js';
 import {
@@ -41,6 +43,39 @@ const BADGE_BG_COLOR = '#5B46E5';
 const BADGE_TEXT_COLOR = '#FFFFFF';
 const CLIP_CROP_SESSION_KEY = 'clip_crop_session';
 const MAX_CROPPED_DIMENSION_PX = 1440;
+
+/**
+ * Verifies that a runtime message originated from our own extension UI page
+ * (e.g. `popup.html`) and NOT from a content script running inside a web tab.
+ *
+ * @param {chrome.runtime.MessageSender | undefined} sender
+ * @returns {boolean}
+ */
+function isPrivilegedExtensionSender(sender) {
+  if (!sender || sender.id !== chrome.runtime.id || sender.tab) {
+    return false;
+  }
+  if (typeof sender.url === 'string') {
+    return sender.url.startsWith(chrome.runtime.getURL(''));
+  }
+  return true;
+}
+
+/**
+ * Verifies that a runtime message originated from our injected script in the
+ * top-level frame of an active browser tab (`frameId === 0`).
+ *
+ * @param {chrome.runtime.MessageSender | undefined} sender
+ * @returns {boolean}
+ */
+function isTopFrameTabSender(sender) {
+  return Boolean(
+    sender &&
+      sender.id === chrome.runtime.id &&
+      typeof sender.tab?.id === 'number' &&
+      (sender.frameId === 0 || sender.frameId === undefined)
+  );
+}
 
 /**
  * Decodes a `data:image/...;base64,...` URL into a binary `Blob` using `atob`
@@ -94,11 +129,25 @@ async function blobToDataUrl(blob) {
  * @returns {Promise<{ ok: boolean, popupOpened: boolean, error?: string }>}
  */
 async function handleCaptureCroppedRegion(message, sender) {
-  const tabId = sender?.tab?.id;
-  const windowId = sender?.tab?.windowId;
+  if (!isTopFrameTabSender(sender)) {
+    return { ok: false, popupOpened: false, error: 'Unauthorized crop sender.' };
+  }
+
+  const tabId = sender.tab.id;
+  const windowId = sender.tab.windowId;
   const rect = message?.rect;
 
-  if (typeof tabId !== 'number' || typeof windowId !== 'number' || !rect) {
+  if (
+    typeof tabId !== 'number' ||
+    typeof windowId !== 'number' ||
+    !rect ||
+    !Number.isFinite(Number(rect.x)) ||
+    !Number.isFinite(Number(rect.y)) ||
+    !Number.isFinite(Number(rect.width)) ||
+    !Number.isFinite(Number(rect.height)) ||
+    Number(rect.width) < 1 ||
+    Number(rect.height) < 1
+  ) {
     return { ok: false, popupOpened: false, error: 'Invalid crop target.' };
   }
 
@@ -146,6 +195,10 @@ async function handleCaptureCroppedRegion(message, sender) {
     });
     const croppedDataUrl = await blobToDataUrl(croppedBlob);
 
+    // Derive page URL and domain strictly from sender.tab.url (never untrusted message fields)
+    const verifiedPageUrl = stripTextDirective(sender.tab?.url || null);
+    const verifiedDomain = normalizeDomain(verifiedPageUrl);
+
     await chrome.storage.session.set({
       [CLIP_CROP_SESSION_KEY]: {
         status: 'pending',
@@ -153,9 +206,9 @@ async function handleCaptureCroppedRegion(message, sender) {
         mimeType: 'image/jpeg',
         intersectingText: String(message.intersectingText || '').slice(0, 1500),
         verbatimQuote: message.verbatimQuote ? String(message.verbatimQuote).slice(0, 120) : null,
-        pageUrl: message.pageUrl || sender.tab?.url || null,
-        domain: message.domain || null,
-        pageTitle: message.pageTitle || sender.tab?.title || '',
+        pageUrl: verifiedPageUrl,
+        domain: verifiedDomain,
+        pageTitle: String(sender.tab?.title || message.pageTitle || '').slice(0, 200),
         createdAt: Date.now()
       }
     });
@@ -550,7 +603,40 @@ if (typeof chrome !== 'undefined' && chrome.commands?.onCommand) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!message || typeof message.type !== 'string') {
+  if (!message || typeof message.type !== 'string' || sender?.id !== chrome.runtime.id) {
+    return false;
+  }
+
+  // Content-script messages (strictly top-level tab frame of this extension)
+  if (message.type === 'REMOVE_CROP_CSS') {
+    if (!isTopFrameTabSender(sender)) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    const tabId = sender.tab.id;
+    chrome.scripting
+      .removeCSS({ target: { tabId }, files: ['crop_tool.css'] })
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (message.type === 'CAPTURE_CROPPED_REGION') {
+    if (!isTopFrameTabSender(sender)) {
+      sendResponse({ ok: false, popupOpened: false, error: 'Unauthorized sender.' });
+      return false;
+    }
+    handleCaptureCroppedRegion(message, sender)
+      .then((res) => sendResponse(res))
+      .catch((err) =>
+        sendResponse({ ok: false, popupOpened: false, error: err?.message || 'Crop error' })
+      );
+    return true;
+  }
+
+  // All remaining actions are privileged extension-UI commands (popup.html only)
+  if (!isPrivilegedExtensionSender(sender)) {
+    sendResponse({ ok: false, error: 'Unauthorized sender.' });
     return false;
   }
 
@@ -565,28 +651,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     launchOrToggleQuickCropOnTab(null)
       .then((res) => sendResponse(res))
       .catch(() => sendResponse({ ok: false, action: 'restricted' }));
-    return true;
-  }
-
-  if (message.type === 'REMOVE_CROP_CSS') {
-    const tabId = sender?.tab?.id;
-    if (typeof tabId === 'number') {
-      chrome.scripting
-        .removeCSS({ target: { tabId }, files: ['crop_tool.css'] })
-        .then(() => sendResponse({ ok: true }))
-        .catch(() => sendResponse({ ok: false }));
-      return true;
-    }
-    sendResponse({ ok: false });
-    return false;
-  }
-
-  if (message.type === 'CAPTURE_CROPPED_REGION') {
-    handleCaptureCroppedRegion(message, sender)
-      .then((res) => sendResponse(res))
-      .catch((err) =>
-        sendResponse({ ok: false, popupOpened: false, error: err?.message || 'Crop error' })
-      );
     return true;
   }
 

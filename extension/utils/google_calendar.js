@@ -401,10 +401,13 @@ export async function disconnectGoogleCalendar() {
         chrome.permissions?.contains &&
         (await chrome.permissions.contains({ origins: [GOOGLE_OAUTH_REVOKE_ORIGIN] }));
       if (canRevoke) {
-        await fetch(
-          `https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(tokenToRevoke)}`,
-          { method: 'POST' }
-        );
+        await fetch('https://oauth2.googleapis.com/revoke', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded'
+          },
+          body: new URLSearchParams({ token: tokenToRevoke }).toString()
+        });
       }
     } catch {
       // Best-effort token revocation only
@@ -528,6 +531,27 @@ export function resolveCalendarWindow(item = {}, fallbackNow = new Date()) {
 }
 
 /**
+ * Validates that a candidate URL string uses strictly `http:` or `https:` protocol.
+ *
+ * @param {string | null | undefined} rawUrl
+ * @returns {string | null}
+ */
+function normalizeSafeHttpUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Formats notes, subtasks, and source link into a clean human-readable description block.
  *
  * @param {Partial<Record<string, any>>} item
@@ -544,9 +568,10 @@ export function buildCalendarDescriptionText(item = {}) {
       .join('\n');
     parts.push(`Checklist:\n${checklist}`);
   }
-  const link = item.deep_link || item.source_url;
-  if (typeof link === 'string' && link.trim()) {
-    parts.push(`Source: ${link.trim()}`);
+  const safeLink =
+    normalizeSafeHttpUrl(item.deep_link) || normalizeSafeHttpUrl(item.source_url);
+  if (safeLink) {
+    parts.push(`Source: ${safeLink}`);
   }
   return parts.join('\n\n');
 }
@@ -677,8 +702,9 @@ export function buildICSFileContent(itemsInput, now = new Date()) {
     if (description) {
       rawLines.push(`DESCRIPTION:${description}`);
     }
-    if (typeof item.source_url === 'string' && /^https?:\/\//i.test(item.source_url.trim())) {
-      rawLines.push(`URL:${item.source_url.trim()}`);
+    const safeSourceUrl = normalizeSafeHttpUrl(item.source_url);
+    if (safeSourceUrl) {
+      rawLines.push(`URL:${safeSourceUrl}`);
     }
     rawLines.push('END:VEVENT');
   }

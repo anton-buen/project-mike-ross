@@ -85,8 +85,8 @@ Open **Preferences -> Todoist sync -> Setup**:
 
 | Permission | Chrome Web Store Reviewer Justification |
 |------------|----------------------------------------|
-| `storage` | Persists user preferences in `chrome.storage.local` and temporary in-review scan/crop drafts in RAM-only `chrome.storage.session`. |
-| `activeTab` | Grants temporary access to the current tab strictly when the user clicks **Scan this page** or **Select area**. |
+| `storage` | Persists user preferences in `chrome.storage.local` and temporary in-review scan/crop/PKCE state in RAM-only `chrome.storage.session`. |
+| `activeTab` | Grants temporary access to the current tab strictly when the user clicks **Scan this page**, clicks **Crop** / **Select area**, or presses the `Alt+Shift+C` (`MacCtrl+Shift+C`) quick-crop shortcut. |
 | `scripting` | Injects `content_script.js` or `crop_tool.js`/`crop_tool.css` on-demand when initiated by the user, avoiding persistent `<all_urls>` content scripts. |
 | `tabs` | Reads the active tab's URL/hostname locally to update the contextual toolbar badge count and surface open tasks saved from that page or site. |
 | `alarms` | Drives MV3-compliant exponential backoff retries for offline Calendar/Todoist sync jobs and runs daily 30-day archival maintenance. |

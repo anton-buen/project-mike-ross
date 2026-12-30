@@ -360,6 +360,26 @@ export function mapPriorityToTodoist(priority) {
 }
 
 /**
+ * Validates that a candidate URL uses strictly `http:` or `https:` protocol.
+ *
+ * @param {string | null | undefined} rawUrl
+ * @returns {string | null}
+ */
+function normalizeSafeHttpUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      ? parsed.toString()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Safeguard #3: Builds the JSON request body for `POST https://api.todoist.com/api/v1/tasks`,
  * strictly enforcing mutual exclusivity between `due_datetime` and `due_date`.
  *
@@ -375,9 +395,10 @@ export function buildTodoistTaskPayload(item = {}) {
     const steps = item.subtasks.map((s) => `- [ ] ${String(s).trim()}`).join('\n');
     descParts.push(steps);
   }
-  const sourceLink = item.deep_link || item.source_url;
-  if (typeof sourceLink === 'string' && sourceLink.trim()) {
-    descParts.push(`[View source page](${sourceLink.trim()})`);
+  const safeSourceLink =
+    normalizeSafeHttpUrl(item.deep_link) || normalizeSafeHttpUrl(item.source_url);
+  if (safeSourceLink) {
+    descParts.push(`[View source page](${safeSourceLink})`);
   }
 
   /** @type {Record<string, any>} */

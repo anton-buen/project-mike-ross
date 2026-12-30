@@ -235,12 +235,12 @@ export function openDB() {
 
     request.onerror = () => {
       dbPromise = null;
-      reject(request.error || new Error('Failed to open MikeRossDB.'));
+      reject(request.error || new Error('Failed to open local Ross storage.'));
     };
 
     request.onblocked = () => {
       dbPromise = null;
-      reject(new Error('MikeRossDB open blocked by another open extension context.'));
+      reject(new Error('Local Ross storage is busy in another open tab.'));
     };
   });
 
@@ -902,8 +902,8 @@ export async function wipeAllIndexedDBStores() {
     tx.objectStore(STORES.SYNC_QUEUE).clear();
 
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error || new Error('Failed to clear MikeRossDB stores.'));
-    tx.onabort = () => reject(tx.error || new Error('MikeRossDB clear transaction aborted.'));
+    tx.onerror = () => reject(tx.error || new Error('Failed to clear local Ross storage.'));
+    tx.onabort = () => reject(tx.error || new Error('Local Ross storage clear aborted.'));
   });
 }
 

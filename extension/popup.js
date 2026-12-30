@@ -80,6 +80,7 @@ const state = {
   detailsManuallyEdited: false,
   aiHydratedDraft: false,
   isSubmittingItem: false,
+  isSavingBatch: false,
   items: [],
   syncQueue: [],
   settings: { ...DEFAULT_SETTINGS },
@@ -160,12 +161,16 @@ let activeCropAbort = null;
 
 /** Active Web Speech API controller state. */
 let activeRecognition = null;
+let activeVoiceStopPromise = null;
 let voiceAutoStopTimer = null;
 let voiceTickerInterval = null;
 let voiceStartedAt = 0;
 let voiceBaseText = '';
 let voiceFinalText = '';
 let voiceInterimText = '';
+
+/** Monotonic generation counter preventing stale async voice/crop writes after Clear/Save. */
+let draftGeneration = 0;
 
 const dom = {
   // Header & Mode controls
@@ -2065,10 +2070,16 @@ function handleScanDraftListEvent(event) {
 }
 
 async function handleSaveSelectedClick() {
+  if (state.isSavingBatch) {
+    return;
+  }
   const chosen = state.scanDrafts.filter((d) => d.selected && d.title?.trim());
   if (!chosen.length) {
     return;
   }
+
+  state.isSavingBatch = true;
+  dom.saveSelectedBtn.disabled = true;
 
   try {
     const recordsToSave = chosen.map((draft) => ({
@@ -2111,6 +2122,9 @@ async function handleSaveSelectedClick() {
     }
   } catch (error) {
     showScanFeedback(error?.message || 'Unable to save selected items.', true);
+  } finally {
+    state.isSavingBatch = false;
+    updateBatchToolbarCounters();
   }
 }
 
@@ -2221,6 +2235,7 @@ async function handleStartCropClick() {
 }
 
 async function clearCropSessionState() {
+  draftGeneration += 1;
   if (activeCropAbort) {
     activeCropAbort.abort();
     activeCropAbort = null;
@@ -2280,6 +2295,7 @@ async function analyzeActiveCropSession({ allowDownloadGesture = false } = {}) {
     return;
   }
 
+  const genAtStart = draftGeneration;
   if (activeCropAbort) {
     activeCropAbort.abort();
   }
@@ -2299,12 +2315,19 @@ async function analyzeActiveCropSession({ allowDownloadGesture = false } = {}) {
       signal: abortController.signal,
       allowDownloadGesture,
       onDownloadProgress(fraction) {
+        if (genAtStart !== draftGeneration) {
+          return;
+        }
         const pct = Math.round(fraction * 100);
         dom.cropStatusPill.textContent = `Downloading AI ${pct}%`;
         dom.cropDownloadTrack.hidden = false;
         dom.cropDownloadFill.style.width = `${pct}%`;
       }
     });
+
+    if (genAtStart !== draftGeneration || !state.activeCropSession) {
+      return;
+    }
 
     dom.cropStatusPill.textContent = result.tierLabel;
     dom.cropStatusPill.className =
@@ -2697,86 +2720,109 @@ async function startVoiceRecording() {
  * @param {{ hitTimeCap?: boolean, skipAIRefine?: boolean }} [opts]
  */
 async function stopVoiceRecording({ hitTimeCap = false, skipAIRefine = false } = {}) {
-  if (voiceAutoStopTimer) {
-    clearTimeout(voiceAutoStopTimer);
-    voiceAutoStopTimer = null;
-  }
-  if (voiceTickerInterval) {
-    clearInterval(voiceTickerInterval);
-    voiceTickerInterval = null;
+  if (activeVoiceStopPromise) {
+    return activeVoiceStopPromise;
   }
 
-  const rec = activeRecognition;
-  activeRecognition = null;
-  state.isRecordingVoice = false;
+  const genAtStart = draftGeneration;
+  const runStop = async () => {
+    if (voiceAutoStopTimer) {
+      clearTimeout(voiceAutoStopTimer);
+      voiceAutoStopTimer = null;
+    }
+    if (voiceTickerInterval) {
+      clearInterval(voiceTickerInterval);
+      voiceTickerInterval = null;
+    }
 
-  if (rec) {
-    state.isFlushingVoice = true;
-    dom.voiceStatusText.textContent = 'Finishing transcript...';
-    renderVoiceModeUI();
+    const rec = activeRecognition;
+    activeRecognition = null;
+    state.isRecordingVoice = false;
 
-    await new Promise((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
-      };
-      const timer = setTimeout(done, VOICE_FLUSH_TIMEOUT_MS);
-      rec.addEventListener(
-        'end',
-        () => {
+    if (rec) {
+      state.isFlushingVoice = true;
+      dom.voiceStatusText.textContent = 'Finishing transcript...';
+      renderVoiceModeUI();
+
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        };
+        const timer = setTimeout(done, VOICE_FLUSH_TIMEOUT_MS);
+        rec.addEventListener(
+          'end',
+          () => {
+            clearTimeout(timer);
+            done();
+          },
+          { once: true }
+        );
+        try {
+          rec.stop();
+        } catch {
           clearTimeout(timer);
           done();
-        },
-        { once: true }
-      );
-      try {
-        rec.stop();
-      } catch {
-        clearTimeout(timer);
-        done();
-      }
-    });
-  }
-
-  const fallbackCombined = [voiceBaseText, voiceFinalText, voiceInterimText]
-    .filter(Boolean)
-    .join(' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 500);
-
-  if (fallbackCombined.length > dom.quickCaptureInput.value.trim().length) {
-    dom.quickCaptureInput.value = fallbackCombined;
-    syncQuickCaptureDraft();
-  }
-
-  const finalTranscript = dom.quickCaptureInput.value.trim();
-  if (!skipAIRefine && finalTranscript.length >= 4 && !state.settings?.force_offline_parser) {
-    dom.voiceStatusText.textContent = 'Cleaning up phrasing...';
-    dom.omniboxVoiceTimer.textContent = 'Polishing...';
-    const { item, tierLabel } = await routeSingleCaptureWithTimeout(
-      finalTranscript,
-      AI_CLEANUP_TIMEOUT_MS
-    );
-    if (item) {
-      // In Omnibox mode, sync the cleaned title into the prompt for immediate Enter confirm
-      applyStructuredItemToClipForm(item, { syncQuickInput: state.uiMode === 'omnibox' });
-      showFormFeedback(
-        hitTimeCap
-          ? `Reached 1:00 limit · Cleaned with ${tierLabel}`
-          : `Dictated · ${tierLabel}`
-      );
+        }
+      });
     }
-  } else if (hitTimeCap) {
-    showFormFeedback('Reached 1:00 voice limit.', false);
-  }
 
-  state.isFlushingVoice = false;
-  renderVoiceModeUI();
-  focusPrimaryComposerInput();
+    if (genAtStart !== draftGeneration) {
+      state.isFlushingVoice = false;
+      renderVoiceModeUI();
+      return;
+    }
+
+    const fallbackCombined = [voiceBaseText, voiceFinalText, voiceInterimText]
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 500);
+
+    if (fallbackCombined.length > dom.quickCaptureInput.value.trim().length) {
+      dom.quickCaptureInput.value = fallbackCombined;
+      state.aiHydratedDraft = false;
+      syncQuickCaptureDraft();
+    }
+
+    const finalTranscript = dom.quickCaptureInput.value.trim();
+    if (!skipAIRefine && finalTranscript.length >= 4 && !state.settings?.force_offline_parser) {
+      dom.voiceStatusText.textContent = 'Cleaning up phrasing...';
+      dom.omniboxVoiceTimer.textContent = 'Polishing...';
+      const { item, tierLabel } = await routeSingleCaptureWithTimeout(
+        finalTranscript,
+        AI_CLEANUP_TIMEOUT_MS
+      );
+      if (genAtStart !== draftGeneration) {
+        state.isFlushingVoice = false;
+        renderVoiceModeUI();
+        return;
+      }
+      if (item) {
+        applyStructuredItemToClipForm(item, { syncQuickInput: state.uiMode === 'omnibox' });
+        showFormFeedback(
+          hitTimeCap
+            ? `Reached 1:00 limit · Cleaned with ${tierLabel}`
+            : `Dictated · ${tierLabel}`
+        );
+      }
+    } else if (hitTimeCap && genAtStart === draftGeneration) {
+      showFormFeedback('Reached 1:00 voice limit.', false);
+    }
+
+    state.isFlushingVoice = false;
+    renderVoiceModeUI();
+    focusPrimaryComposerInput();
+  };
+
+  activeVoiceStopPromise = runStop().finally(() => {
+    activeVoiceStopPromise = null;
+  });
+  return activeVoiceStopPromise;
 }
 
 function setDetailsDrawerOpen(open) {
@@ -2935,26 +2981,37 @@ function renderDraftPreviewChips() {
 
 function syncQuickCaptureDraft() {
   const raw = dom.quickCaptureInput.value.trim();
+  const defaultPriority = state.settings?.default_priority || 'medium';
 
   if (!raw) {
-    if (!state.detailsManuallyEdited) {
+    // If Details is closed (or Details title is also empty), wipe all transient draft state
+    // so stale priority, dates, or tags from a prior capture never bleed into the next note.
+    if (!state.detailsOpen || !dom.fieldTitle.value.trim()) {
       dom.fieldTitle.value = '';
       dom.fieldType.value = 'task';
-      dom.fieldPriority.value = state.settings?.default_priority || 'medium';
+      dom.fieldPriority.value = defaultPriority;
       dom.fieldDueDate.value = '';
       dom.fieldDueTime.value = '';
       dom.fieldSubtasks.value = '';
       dom.fieldNotes.value = '';
+      state.detailsManuallyEdited = false;
+      state.aiHydratedDraft = false;
       state.draftTags = [];
       state.draftSourceQuote = null;
       state.draftConfidence = 1.0;
+      if (!state.isRecordingVoice) {
+        state.draftFromVoice = false;
+        voiceBaseText = '';
+        voiceFinalText = '';
+        voiceInterimText = '';
+      }
     }
     renderDraftPreviewChips();
     return;
   }
 
   const parsed = parseTextDeterministically(raw, {
-    defaultPriority: state.settings?.default_priority || 'medium',
+    defaultPriority,
     defaultTags: state.settings?.default_tags || []
   });
 
@@ -2974,19 +3031,17 @@ function syncQuickCaptureDraft() {
       dom.fieldNotes.value = [parsed.description, tagText].filter(Boolean).join(' ');
       state.draftConfidence = parsed.confidence;
     } else {
+      dom.fieldPriority.value = parsed.priority;
       if (parsed.due_date) {
         dom.fieldDueDate.value = parsed.due_date;
       }
       if (parsed.due_time) {
         dom.fieldDueTime.value = parsed.due_time;
       }
-      if (parsed.priority === 'high') {
-        dom.fieldPriority.value = 'high';
-      }
     }
   }
 
-  state.draftTags = parsed.tags?.length ? parsed.tags : state.draftTags;
+  state.draftTags = Array.isArray(parsed.tags) ? parsed.tags : [];
   if (!state.cropContext?.sourceQuote) {
     state.draftSourceQuote = parsed.source_quote || null;
   }
@@ -3026,6 +3081,7 @@ async function handleSmartFillClick() {
 }
 
 function resetCaptureForm() {
+  draftGeneration += 1;
   const defaultPriority = state.settings?.default_priority || 'medium';
 
   dom.quickCaptureInput.value = '';
@@ -3044,6 +3100,9 @@ function resetCaptureForm() {
   state.draftTags = [];
   state.draftSourceQuote = null;
   state.draftFromVoice = false;
+  voiceBaseText = '';
+  voiceFinalText = '';
+  voiceInterimText = '';
 
   if (state.activeCropSession || state.cropContext) {
     clearCropSessionState();
@@ -4071,10 +4130,13 @@ async function handleFormSubmit(event) {
 
   try {
     const cameFromVoice = Boolean(
-      state.isRecordingVoice || state.draftFromVoice || state.clipMode === 'voice'
+      state.isRecordingVoice ||
+        state.isFlushingVoice ||
+        state.draftFromVoice ||
+        state.clipMode === 'voice'
     );
 
-    if (state.isRecordingVoice) {
+    if (state.isRecordingVoice || activeVoiceStopPromise) {
       await stopVoiceRecording({ skipAIRefine: true });
     }
 
@@ -4524,7 +4586,10 @@ function bindEvents() {
   dom.confirmWipeBtn.addEventListener('click', handleConfirmWipeClick);
 
   if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
-    chrome.runtime.onMessage.addListener((message) => {
+    chrome.runtime.onMessage.addListener((message, sender) => {
+      if (sender?.id !== chrome.runtime.id || sender?.tab) {
+        return false;
+      }
       if (message?.type === 'SYNC_STATE_UPDATED') {
         refreshSyncAccountsUI().catch(() => {});
         refreshItemsFromDB().catch(() => {});
@@ -4532,6 +4597,26 @@ function bindEvents() {
       return false;
     });
   }
+
+  // Release microphone immediately if popup closes while dictating
+  window.addEventListener('pagehide', () => {
+    if (voiceAutoStopTimer) {
+      clearTimeout(voiceAutoStopTimer);
+      voiceAutoStopTimer = null;
+    }
+    if (voiceTickerInterval) {
+      clearInterval(voiceTickerInterval);
+      voiceTickerInterval = null;
+    }
+    if (activeRecognition) {
+      try {
+        activeRecognition.abort();
+      } catch {
+        // Ignore teardown errors on unload
+      }
+      activeRecognition = null;
+    }
+  });
 
   // Scan Page controls (shared by Omnibox scan bar & Classic Scan tab)
   dom.omniboxScanBtn.addEventListener('click', handleScanPageClick);
@@ -4626,6 +4711,9 @@ function bindEvents() {
   // Safeguard #3: Guard Enter submit with !event.shiftKey && !event.isComposing
   dom.quickCaptureInput.addEventListener('input', () => {
     state.aiHydratedDraft = false;
+    if (!state.detailsOpen) {
+      state.detailsManuallyEdited = false;
+    }
     syncQuickCaptureDraft();
   });
   dom.quickCaptureInput.addEventListener('keydown', (event) => {
@@ -4645,7 +4733,7 @@ function bindEvents() {
   });
 
   dom.clearDraftBtn.addEventListener('click', async () => {
-    if (state.isRecordingVoice) {
+    if (state.isRecordingVoice || activeVoiceStopPromise) {
       await stopVoiceRecording({ skipAIRefine: true });
     }
     await clearCropSessionState();

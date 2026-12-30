@@ -375,7 +375,10 @@
   globalThis.__MIKE_ROSS_START_CROP__ = startCropOverlay;
   globalThis.__MIKE_ROSS_TOGGLE_CROP__ = toggleCropOverlay;
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (sender?.id !== chrome.runtime.id) {
+      return false;
+    }
     if (message?.type === 'QUERY_CROP_STATE') {
       sendResponse({
         ok: true,

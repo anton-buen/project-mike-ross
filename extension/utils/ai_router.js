@@ -337,10 +337,11 @@ function buildSystemPrompt(mode, referenceDate) {
     '1. Return ONLY valid JSON matching {"items": [...]}. Never include emojis or decorative symbols.',
     '2. Resolve relative dates ("today", "later", "mamaya", "ngayon", "tomorrow", "bukas", "next Friday", "in 3 days") relative to CURRENT_DATE into YYYY-MM-DD, or null if unspecified.',
     '3. Format due_time in 24-hour HH:MM ("17:00" for 5pm/EOD), or null if unspecified.',
-    '4. Map urgency cues ("urgent", "asap", "high priority", "priority niya", "importante", "kailangan agad") to priority "high", and calls/meetings ("meeting", "call", "tawag", "pulong") to item_type "event".',
-    '5. Keep title concise, plain-English, and action-oriented (max 60 chars). Never repeat raw uncleaned speech or repeat the title inside description; set description to null unless concise supporting context is helpful.',
-    '6. Copy source_quote VERBATIM (exact characters, 15 to 110 chars, within a single sentence/line) from the input text so browser text-fragment highlighting matches cleanly.',
-    '7. Set confidence between 0.55 and 0.98 based on clarity.'
+    '4. Default priority to "medium". Only set priority to "high" when the text explicitly expresses urgency or high importance ("urgent", "asap", "high priority", "priority niya", "importante", "kailangan agad", "mandatory", "final exam", "midterm"), or "low" when explicitly optional/low priority. Never guess "high" on casual or neutral phrasing.',
+    '5. Classify calls and meetings ("meeting", "call", "tawag", "pulong") as item_type "event", and tasks/deliverables as "task".',
+    '6. Keep title concise, plain-English, and action-oriented (max 60 chars). Never repeat raw uncleaned speech or repeat the title inside description; set description to null unless concise supporting context is helpful.',
+    '7. Copy source_quote VERBATIM (exact characters, 15 to 110 chars, within a single sentence/line) from the input text so browser text-fragment highlighting matches cleanly.',
+    '8. Set confidence between 0.55 and 0.98 based on clarity.'
   ].join('\n');
 }
 
@@ -1215,8 +1216,29 @@ export async function routeSingleCapture(rawText, options = {}) {
     tierUsed
   });
 
+  const singleItem = processed[0] || null;
+  // Prevent on-device LLM from hallucinating "high" priority on neutral speech/filler
+  // (e.g. "yeah yeah yeah") when the user's default priority is not "high" and the
+  // input contains zero urgency, high-stakes, or same-day deadline cues.
+  if (
+    singleItem &&
+    tierUsed !== 3 &&
+    singleItem.priority === 'high' &&
+    settings.default_priority !== 'high'
+  ) {
+    const explicitHighCheck = extractPriority(trimmed, 'medium').priority === 'high';
+    const hasUrgentCue =
+      explicitHighCheck ||
+      /\b(deadline|due\s+today|due\s+tonight|eod|cob|right\s+away|today|tonight|ngayon|mamaya|agad|rush|crucial|priority)\b/i.test(
+        trimmed
+      );
+    if (!hasUrgentCue) {
+      singleItem.priority = settings.default_priority || 'medium';
+    }
+  }
+
   return {
-    item: processed[0] || null,
+    item: singleItem,
     tierUsed,
     tierLabel
   };
