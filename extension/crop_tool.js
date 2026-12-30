@@ -1,15 +1,15 @@
 /**
- * Project Mike Ross — On-Demand Screenshot Region Cropper (Section 3 & Phase 4)
+ * Ross — On-Demand Screenshot Region Cropper
  *
- * Safeguard #1 & #3 Flow:
+ * Flow:
  * - Prevents accidental page scrolling during active pointer drag.
  * - On `pointerup`, extracts visible DOM text intersecting the selection rectangle
  *   (as a verbatim `#:~:text=` quote anchor and graceful fallback on text-only hardware).
  * - Immediately removes the overlay DOM, waits two `requestAnimationFrame` ticks + a
  *   brief paint flush so the browser compositor renders clean untinted pixels, and then
  *   messages `background.js` to capture & crop atomically.
- * - If Chrome blocks `chrome.action.openPopup()`, displays a calm 2.5s floating pill
- *   (`"Region captured — click Mike Ross in toolbar to review"`) before full cleanup.
+ * - If Chrome blocks `chrome.action.openPopup()`, displays a calm 2.5s toast
+ *   (`"Region captured — click Ross in your toolbar to review"`) before full cleanup.
  */
 
 (() => {
@@ -182,7 +182,7 @@
     pill.id = 'mike-ross-crop-pill';
 
     const pillLabel = document.createElement('span');
-    pillLabel.textContent = 'Drag across any task or event · Esc to cancel';
+    pillLabel.textContent = 'Drag across any task or date · Esc to cancel';
 
     const cancelBtn = document.createElement('button');
     cancelBtn.id = 'mike-ross-crop-cancel';
@@ -332,7 +332,7 @@
         });
 
         if (response?.ok && !response.popupOpened) {
-          showFallbackToastAndUnloadCSS('Region captured — click Mike Ross in toolbar to review');
+          showFallbackToastAndUnloadCSS('Region captured — click Ross in your toolbar to review');
         } else {
           chrome.runtime.sendMessage({ type: 'REMOVE_CROP_CSS' }).catch(() => {});
         }

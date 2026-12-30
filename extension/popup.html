@@ -3,24 +3,20 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Mike Ross</title>
+  <title>Ross</title>
   <link rel="stylesheet" href="./popup.css">
 </head>
 <body>
   <div class="app-shell">
-    <!-- Section 7.4: Tailored Minimalist Header -->
+    <!-- Clean SaaS Header -->
     <header class="app-header">
       <div class="brand">
-        <svg class="brand-mark" width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
-          <rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="#FAFAFA" stroke="#111315" stroke-width="1.5"/>
-          <polygon points="3,6 7.5,4.2 9.2,10 7.6,11 11.2,21 3,21" fill="#111315"/>
-          <polygon points="21,6 16.5,4.2 14.8,10 16.4,11 12.8,21 21,21" fill="#111315"/>
-          <polygon points="10.2,6.5 13.8,6.5 13.1,9.3 10.9,9.3" fill="#1E3A5F"/>
-          <polygon points="10.9,9.8 13.1,9.8 14.1,17.2 12,20 9.9,17.2" fill="#1E3A5F"/>
-          <polygon points="7.5,4.2 12,6.6 9.3,8.5" fill="#FFFFFF" stroke="#111315" stroke-width="1" stroke-linejoin="round"/>
-          <polygon points="16.5,4.2 12,6.6 14.7,8.5" fill="#FFFFFF" stroke="#111315" stroke-width="1" stroke-linejoin="round"/>
+        <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="1" y="1" width="22" height="22" rx="5.5" fill="#5B46E5"/>
+          <path d="M7 4.75h5.85V8.9h4.15v10.35a.55.55 0 0 1-.88.44L12 16.6l-4.12 3.09a.55.55 0 0 1-.88-.44V5.5c0-.41.34-.75.75-.75Z" fill="#FFFFFF"/>
+          <path d="M13.55 4.75L17 8.2h-2.85a.6.6 0 0 1-.6-.6V4.75Z" fill="#DDD6FE"/>
         </svg>
-        <span class="brand-wordmark">MIKE ROSS</span>
+        <span class="brand-wordmark">Ross</span>
       </div>
 
       <button
@@ -45,7 +41,7 @@
         <div class="settings-row">
           <div>
             <div class="settings-title">Default priority</div>
-            <div class="settings-sub">Applied to new reminders</div>
+            <div class="settings-sub">Applied to new tasks</div>
           </div>
           <select id="setting-default-priority" class="input-select input-select-compact">
             <option value="low">Low</option>
@@ -133,10 +129,10 @@
           <div class="byok-footer">
             <span id="byok-perm-badge" class="status-pill status-pill-muted">Not configured</span>
             <div class="byok-actions">
-              <button type="button" id="grant-byok-btn" class="btn btn-secondary btn-pill btn-xs" hidden>
+              <button type="button" id="grant-byok-btn" class="btn btn-secondary btn-xs" hidden>
                 Grant access
               </button>
-              <button type="button" id="save-byok-btn" class="btn btn-primary btn-pill btn-xs">
+              <button type="button" id="save-byok-btn" class="btn btn-primary btn-xs">
                 Save key
               </button>
             </div>
@@ -147,7 +143,7 @@
 
         <div class="settings-divider"></div>
 
-        <!-- Phase 5: Google Calendar Sync -->
+        <!-- Google Calendar Sync -->
         <div class="settings-row">
           <div>
             <div class="settings-title">Google Calendar</div>
@@ -155,7 +151,7 @@
           </div>
           <div class="settings-inline-actions">
             <span id="google-status-badge" class="status-pill status-pill-muted">Link &amp; .ics</span>
-            <button type="button" id="toggle-google-config-btn" class="text-btn text-btn-navy">
+            <button type="button" id="toggle-google-config-btn" class="text-btn text-btn-accent">
               Setup
             </button>
           </div>
@@ -163,7 +159,7 @@
 
         <div id="google-config-fields" class="byok-fields" hidden>
           <p id="google-config-note" class="settings-helper-note">
-            Every dated item supports 1-tap Calendar links and .ics files with zero sign-in. Optional: connect OAuth for direct background push.
+            Every dated item supports 1-click Calendar links and .ics files without signing in. Optional: connect OAuth for direct push.
           </p>
 
           <div id="google-client-id-group" class="field-group">
@@ -184,7 +180,7 @@
               <button type="button" id="disconnect-google-btn" class="text-btn" hidden>
                 Disconnect
               </button>
-              <button type="button" id="connect-google-btn" class="btn btn-primary btn-pill btn-xs">
+              <button type="button" id="connect-google-btn" class="btn btn-primary btn-xs">
                 Connect Google
               </button>
             </div>
@@ -195,7 +191,7 @@
 
         <div class="settings-divider"></div>
 
-        <!-- Phase 5: Todoist API v1 Sync -->
+        <!-- Todoist API v1 Sync -->
         <div class="settings-row">
           <div>
             <div class="settings-title">Todoist sync</div>
@@ -203,7 +199,7 @@
           </div>
           <div class="settings-inline-actions">
             <span id="todoist-status-badge" class="status-pill status-pill-muted">Not connected</span>
-            <button type="button" id="toggle-todoist-config-btn" class="text-btn text-btn-navy">
+            <button type="button" id="toggle-todoist-config-btn" class="text-btn text-btn-accent">
               Setup
             </button>
           </div>
@@ -220,7 +216,7 @@
                 autocomplete="off"
                 placeholder="Paste Todoist API token..."
               >
-              <button type="button" id="save-todoist-token-btn" class="btn btn-primary btn-pill btn-xs">
+              <button type="button" id="save-todoist-token-btn" class="btn btn-primary btn-xs">
                 Save token
               </button>
             </div>
@@ -236,7 +232,7 @@
                 autocomplete="off"
                 placeholder="Todoist app client_id"
               >
-              <button type="button" id="connect-todoist-oauth-btn" class="btn btn-secondary btn-pill btn-xs">
+              <button type="button" id="connect-todoist-oauth-btn" class="btn btn-secondary btn-xs">
                 Connect OAuth
               </button>
             </div>
@@ -257,28 +253,28 @@
 
         <div class="settings-divider"></div>
 
-        <!-- Phase 5: 30-Day Lifecycle -->
+        <!-- 30-Day Lifecycle -->
         <div class="settings-row">
           <div>
             <div class="settings-title">Auto-delete after 30 days</div>
-            <div class="settings-sub">Off keeps old done items in Archived</div>
+            <div class="settings-sub">Off keeps old done tasks in Archived</div>
           </div>
-          <input id="setting-auto-delete-archived" type="checkbox" class="ios-switch" aria-label="Auto-delete completed items after 30 days">
+          <input id="setting-auto-delete-archived" type="checkbox" class="ios-switch" aria-label="Auto-delete completed tasks after 30 days">
         </div>
 
         <div class="settings-divider"></div>
 
-        <!-- Phase 5: Data Export & Two-Step Full Wipe -->
+        <!-- Data Export & Two-Step Full Wipe -->
         <div class="settings-row">
           <div>
             <div class="settings-title">Your local data</div>
-            <div class="settings-sub">100% stored in this browser</div>
+            <div class="settings-sub">Stored privately in this browser</div>
           </div>
           <div class="byok-actions">
-            <button type="button" id="export-json-btn" class="btn btn-secondary btn-pill btn-xs">
+            <button type="button" id="export-json-btn" class="btn btn-secondary btn-xs">
               Export JSON
             </button>
-            <button type="button" id="wipe-data-btn" class="btn btn-danger-outline btn-pill btn-xs">
+            <button type="button" id="wipe-data-btn" class="btn btn-danger-outline btn-xs">
               Delete all
             </button>
           </div>
@@ -286,14 +282,14 @@
 
         <div id="wipe-confirm-box" class="wipe-confirm-box" hidden>
           <p class="wipe-confirm-copy">
-            Permanently erase all saved commitments, sync queue history, and local API keys?
+            Permanently erase all saved tasks, sync history, and local API keys?
           </p>
           <div class="wipe-confirm-actions">
-            <button type="button" id="cancel-wipe-btn" class="btn btn-secondary btn-pill btn-xs">
+            <button type="button" id="cancel-wipe-btn" class="btn btn-secondary btn-xs">
               Cancel
             </button>
-            <button type="button" id="confirm-wipe-btn" class="btn btn-danger btn-pill btn-xs">
-              Confirm Wipe
+            <button type="button" id="confirm-wipe-btn" class="btn btn-danger btn-xs">
+              Confirm wipe
             </button>
           </div>
         </div>
@@ -302,70 +298,68 @@
       </div>
     </section>
 
-    <!-- iOS-Style Capsule Segmented Tab Bar -->
-    <div class="nav-wrap">
-      <nav class="capsule-nav" role="tablist" aria-label="Views">
-        <button class="capsule-tab" role="tab" type="button" data-tab="scan" aria-selected="false" aria-controls="panel-scan">
-          <span>Scan Page</span>
-          <span id="scan-draft-badge" class="tab-badge" hidden>0</span>
-        </button>
-        <button class="capsule-tab is-active" role="tab" type="button" data-tab="clip" aria-selected="true" aria-controls="panel-clip">
-          Clip
-        </button>
-        <button class="capsule-tab" role="tab" type="button" data-tab="recall" aria-selected="false" aria-controls="panel-recall">
-          <span>Recall</span>
-          <span id="recall-count" class="tab-badge" hidden>0</span>
-        </button>
-        <button class="capsule-tab" role="tab" type="button" data-tab="briefing" aria-selected="false" aria-controls="panel-briefing">
-          <span>Briefing</span>
-          <span id="briefing-count" class="tab-badge" hidden>0</span>
-        </button>
-      </nav>
-    </div>
+    <!-- Single Structured Top Navigation Bar -->
+    <nav class="top-nav" role="tablist" aria-label="Views">
+      <button class="capsule-tab" role="tab" type="button" data-tab="scan" aria-selected="false" aria-controls="panel-scan">
+        <span>Scan</span>
+        <span id="scan-draft-badge" class="tab-badge" hidden>0</span>
+      </button>
+      <button class="capsule-tab is-active" role="tab" type="button" data-tab="clip" aria-selected="true" aria-controls="panel-clip">
+        <span>Add</span>
+      </button>
+      <button class="capsule-tab" role="tab" type="button" data-tab="recall" aria-selected="false" aria-controls="panel-recall">
+        <span>Saved</span>
+        <span id="recall-count" class="tab-badge" hidden>0</span>
+      </button>
+      <button class="capsule-tab" role="tab" type="button" data-tab="briefing" aria-selected="false" aria-controls="panel-briefing">
+        <span>Upcoming</span>
+        <span id="briefing-count" class="tab-badge" hidden>0</span>
+      </button>
+    </nav>
 
-    <!-- Scrollable Grouped Viewport -->
+    <!-- Scrollable Slate Canvas Viewport -->
     <main class="viewport">
-      <!-- TAB 1: SCAN PAGE (Angle A — Batch Page-to-Action-Plan) -->
+      <!-- TAB 1: SCAN -->
       <section id="panel-scan" class="tab-panel" role="tabpanel" data-panel="scan" hidden>
         <!-- Interrupted Scan Resume Banner -->
-        <div id="scan-resume-banner" class="squircle-card resume-banner" hidden>
+        <div id="scan-resume-banner" class="surface-card resume-banner" hidden>
           <div class="resume-copy">
             <div class="resume-title">Previous scan was interrupted</div>
-            <div id="resume-sub" class="resume-sub">Ready to finish extracting from your saved page snapshot.</div>
+            <div id="resume-sub" class="resume-sub">Ready to finish from your saved page snapshot.</div>
           </div>
           <div class="resume-actions">
-            <button type="button" id="resume-scan-btn" class="btn btn-primary btn-pill btn-xs">Resume</button>
+            <button type="button" id="resume-scan-btn" class="btn btn-primary btn-xs">Resume</button>
             <button type="button" id="dismiss-resume-btn" class="text-btn">Dismiss</button>
           </div>
         </div>
 
-        <!-- Scan Launch Hero Card -->
-        <div id="scan-launch-card" class="squircle-card scan-hero-card">
+        <!-- Scan Launch Card -->
+        <div id="scan-launch-card" class="surface-card scan-hero-card">
           <div class="scan-hero-top">
-            <span id="scan-context-pill" class="status-pill">Active page</span>
+            <span id="scan-context-pill" class="status-pill">Current page</span>
           </div>
-          <h2 id="scan-heading" class="card-heading">Turn This Page into an Action Plan</h2>
+          <h2 id="scan-heading" class="card-heading">Scan this page</h2>
           <p id="scan-copy" class="card-copy">
-            Extract tasks, deadlines, and meetings in one pass—with highlights back to the exact sentence.
+            Pull tasks, dates, and meetings from this page with links back to the exact line.
           </p>
 
           <div class="stack-actions">
-            <button type="button" id="scan-page-btn" class="btn btn-primary btn-pill btn-block">
-              Scan This Page
+            <button type="button" id="scan-page-btn" class="btn btn-primary btn-block">
+              Scan this page
             </button>
-            <button type="button" id="jump-to-clip-btn" class="btn btn-secondary btn-pill btn-block" hidden>
-              Add a Reminder in Clip
+            <button type="button" id="jump-to-clip-btn" class="btn btn-secondary btn-block" hidden>
+              Add a task manually
             </button>
           </div>
         </div>
 
         <!-- Active Scanning / Model Download Progress Card -->
-        <div id="scan-progress-card" class="squircle-card scan-progress-card" hidden>
+        <div id="scan-progress-card" class="surface-card scan-progress-card" hidden>
           <div class="progress-row">
             <span class="spinner" aria-hidden="true"></span>
             <div class="progress-text-col">
-              <div id="scan-progress-title" class="progress-title">Reading page and finding commitments...</div>
-              <div id="scan-progress-sub" class="progress-sub">Staying 100% private on your device</div>
+              <div id="scan-progress-title" class="progress-title">Scanning page for tasks and dates...</div>
+              <div id="scan-progress-sub" class="progress-sub">Processed privately on your device</div>
             </div>
           </div>
 
@@ -374,7 +368,7 @@
           </div>
 
           <div class="progress-actions">
-            <button type="button" id="cancel-scan-btn" class="btn btn-secondary btn-pill btn-xs">
+            <button type="button" id="cancel-scan-btn" class="btn btn-secondary btn-xs">
               Cancel
             </button>
           </div>
@@ -386,11 +380,11 @@
         <div id="scan-review-section" class="list-section" hidden>
           <div class="section-bar">
             <div>
-              <h2 class="section-title">Review Extracted Plan</h2>
+              <h2 class="section-title">Found on this page</h2>
               <span id="scan-results-meta" class="section-meta"></span>
             </div>
             <div class="batch-toolbar-actions">
-              <button type="button" id="scan-select-all-btn" class="text-btn text-btn-navy">Deselect all</button>
+              <button type="button" id="scan-select-all-btn" class="text-btn text-btn-accent">Deselect all</button>
               <button type="button" id="scan-discard-btn" class="text-btn">Clear</button>
             </div>
           </div>
@@ -398,38 +392,24 @@
           <div id="scan-drafts-list" class="items-list"></div>
 
           <div class="batch-save-bar">
-            <button type="button" id="save-selected-btn" class="btn btn-primary btn-pill btn-block">
-              Save Selected
+            <button type="button" id="save-selected-btn" class="btn btn-primary btn-block">
+              Save selected
             </button>
           </div>
         </div>
       </section>
 
-      <!-- TAB 2: CLIP (Progressive Disclosure Quick Capture + Screenshot + Voice + Live Conflict Radar) -->
+      <!-- TAB 2: ADD (Persistent Unified Composer + Open Tasks) -->
       <section id="panel-clip" class="tab-panel" role="tabpanel" data-panel="clip">
-        <!-- Capture Mode Selector -->
-        <div id="clip-mode-strip" class="mode-strip" role="group" aria-label="Capture mode">
-          <button type="button" class="mode-pill is-active" data-clip-mode="text" aria-pressed="true">
-            Text
-          </button>
-          <button type="button" class="mode-pill" data-clip-mode="screenshot" aria-pressed="false">
-            Screenshot
-          </button>
-          <button type="button" class="mode-pill" data-clip-mode="voice" aria-pressed="false">
-            Voice
-          </button>
-        </div>
-
-        <!-- Elevated Squircle Capture Card -->
-        <form id="item-form" class="squircle-card capture-card" novalidate>
-          <!-- Screenshot Region Capture Launcher & Ephemeral Preview -->
+        <form id="item-form" class="surface-card capture-card" novalidate>
+          <!-- Upper Body: Region Crop Launcher / Preview (visible in Crop mode) -->
           <div id="screenshot-mode-box" class="mode-context-box" hidden>
             <div id="crop-empty-bar" class="crop-empty-bar">
               <p id="crop-empty-copy" class="mode-helper-copy">
-                Drag across any task, schedule row, or flyer on the active page.
+                Select any area on this page to pull a task or date.
               </p>
-              <button type="button" id="start-crop-btn" class="btn btn-primary btn-pill btn-xs">
-                Select Region on Page
+              <button type="button" id="start-crop-btn" class="btn btn-primary btn-xs">
+                Select area
               </button>
             </div>
 
@@ -443,7 +423,7 @@
                   <button type="button" id="analyze-crop-btn" class="smart-pill-btn" hidden>
                     Analyze image
                   </button>
-                  <button type="button" id="recapture-crop-btn" class="text-btn text-btn-navy">
+                  <button type="button" id="recapture-crop-btn" class="text-btn text-btn-accent">
                     Recapture
                   </button>
                   <button type="button" id="discard-crop-btn" class="text-btn">
@@ -453,7 +433,7 @@
               </div>
 
               <div class="crop-thumb-frame">
-                <img id="crop-preview-img" class="crop-preview-img" alt="Selected webpage region">
+                <img id="crop-preview-img" class="crop-preview-img" alt="Selected webpage area">
               </div>
 
               <div id="crop-download-track" class="progress-track" hidden>
@@ -462,14 +442,14 @@
             </div>
           </div>
 
-          <!-- Voice Capture Controls (Safeguard #4: Pause-Tolerant + 60s Cap) -->
+          <!-- Upper Body: 60s Voice Recorder (visible in Voice mode) -->
           <div id="voice-mode-box" class="mode-context-box" hidden>
             <div class="voice-bar">
               <div class="voice-status-wrap">
                 <span id="voice-dot" class="voice-dot" aria-hidden="true"></span>
-                <span id="voice-status-text" class="voice-status-text">Tap Record and speak naturally</span>
+                <span id="voice-status-text" class="voice-status-text">Click Record and speak naturally</span>
               </div>
-              <button type="button" id="voice-record-btn" class="btn btn-primary btn-pill btn-xs">
+              <button type="button" id="voice-record-btn" class="btn btn-primary btn-xs">
                 Record
               </button>
             </div>
@@ -478,37 +458,20 @@
             </div>
           </div>
 
-          <label for="quick-capture-input" class="sr-only">Quick reminder</label>
+          <!-- Upper Body: Quick Text / Transcript Input -->
+          <label for="quick-capture-input" class="sr-only">Task or deadline</label>
           <textarea
             id="quick-capture-input"
             class="capture-textarea"
             rows="2"
             maxlength="300"
-            placeholder="Remind me to..."
+            placeholder="Add a task or deadline..."
           ></textarea>
 
-          <!-- Live Instant Parsed Preview Chips -->
-          <div id="preview-chips" class="preview-chips" hidden aria-live="polite"></div>
-
-          <!-- Non-Blocking Live Conflict Radar Notice -->
-          <div id="clip-conflict-banner" class="conflict-banner" role="status" aria-live="polite" hidden></div>
-
-          <!-- Primary Capture Bar: Disclosure Toggle + Smart Fill + Save Pill -->
-          <div class="capture-bar">
-            <div class="capture-bar-left">
-              <button
-                type="button"
-                id="toggle-details-btn"
-                class="disclosure-btn"
-                aria-expanded="false"
-                aria-controls="details-drawer"
-              >
-                <span id="toggle-details-label">Edit details</span>
-                <svg class="chevron-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polyline points="6 9 12 15 18 9"></polyline>
-                </svg>
-              </button>
-
+          <!-- Live Parsed Preview Chips + Contextual Draft Utilities -->
+          <div id="draft-meta-bar" class="draft-meta-bar" hidden>
+            <div id="preview-chips" class="preview-chips" hidden aria-live="polite"></div>
+            <div class="draft-utility-actions">
               <button
                 type="button"
                 id="smart-fill-btn"
@@ -518,15 +481,61 @@
               >
                 Smart fill
               </button>
-
               <button type="button" id="clear-draft-btn" class="text-btn" hidden>
                 Clear
               </button>
             </div>
+          </div>
 
-            <button type="submit" id="save-item-btn" class="btn btn-primary btn-pill btn-save">
-              Save
-            </button>
+          <!-- Non-Blocking Live Overlap Notice -->
+          <div id="clip-conflict-banner" class="conflict-banner" role="status" aria-live="polite" hidden></div>
+
+          <!-- Persistent Single-Row Composer Footer Toolbar (Safeguards #1 & #2) -->
+          <div class="capture-bar">
+            <div id="clip-mode-strip" class="composer-modes" role="group" aria-label="Capture mode">
+              <button type="button" class="mode-pill is-active" data-clip-mode="text" aria-pressed="true" title="Type a task">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="4" y1="7" x2="20" y2="7"></line>
+                  <line x1="4" y1="12" x2="16" y2="12"></line>
+                  <line x1="4" y1="17" x2="12" y2="17"></line>
+                </svg>
+                <span>Text</span>
+              </button>
+              <button type="button" class="mode-pill" data-clip-mode="screenshot" aria-pressed="false" title="Select area on page">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6 2v14a2 2 0 0 0 2 2h14"></path>
+                  <path d="M18 22V8a2 2 0 0 0-2-2H2"></path>
+                </svg>
+                <span>Crop</span>
+              </button>
+              <button type="button" class="mode-pill" data-clip-mode="voice" aria-pressed="false" title="Dictate a voice note">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="2" width="6" height="11" rx="3"></rect>
+                  <path d="M5 10a7 7 0 0 0 14 0"></path>
+                  <line x1="12" y1="17" x2="12" y2="21"></line>
+                </svg>
+                <span>Voice</span>
+              </button>
+            </div>
+
+            <div class="capture-bar-right">
+              <button
+                type="button"
+                id="toggle-details-btn"
+                class="disclosure-btn"
+                aria-expanded="false"
+                aria-controls="details-drawer"
+              >
+                <span id="toggle-details-label">Details</span>
+                <svg class="chevron-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
+
+              <button type="submit" id="save-item-btn" class="btn btn-primary btn-save">
+                Save
+              </button>
+            </div>
           </div>
 
           <!-- Progressive Disclosure: Detailed Fields -->
@@ -539,7 +548,7 @@
                 type="text"
                 class="input-control"
                 maxlength="60"
-                placeholder="What needs to get done?"
+                placeholder="Task or event title"
               >
             </div>
 
@@ -607,20 +616,20 @@
           <p id="form-feedback" class="form-feedback" role="status" aria-live="polite" hidden></p>
         </form>
 
-        <!-- Human-Centric Saved Section -->
+        <!-- Open Tasks Section -->
         <div class="list-section">
           <div class="section-bar">
-            <h2 class="section-title">Up Next</h2>
+            <h2 class="section-title">Open tasks</h2>
             <span id="clip-saved-summary" class="section-meta"></span>
           </div>
           <div id="clip-items-list" class="items-list"></div>
         </div>
       </section>
 
-      <!-- TAB 3: RECALL (Angle B — Contextual "On This Page" / Domain Resurface + Search) -->
+      <!-- TAB 3: SAVED -->
       <section id="panel-recall" class="tab-panel" role="tabpanel" data-panel="recall" hidden>
         <div class="search-box">
-          <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="11" cy="11" r="8"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
@@ -632,7 +641,7 @@
           >
         </div>
 
-        <div id="recall-filter-strip" class="filter-strip" role="group" aria-label="Filter memory">
+        <div id="recall-filter-strip" class="filter-strip" role="group" aria-label="Filter saved tasks">
           <button type="button" class="filter-pill is-active" data-recall-filter="all">All</button>
           <button type="button" class="filter-pill" data-recall-filter="open">Open</button>
           <button type="button" class="filter-pill" data-recall-filter="event">Events</button>
@@ -643,9 +652,9 @@
         <div id="recall-items-list" class="items-list"></div>
       </section>
 
-      <!-- TAB 4: BRIEFING (Grouped Agenda + Conflict Summary) -->
+      <!-- TAB 4: UPCOMING -->
       <section id="panel-briefing" class="tab-panel" role="tabpanel" data-panel="briefing" hidden>
-        <div class="squircle-card stats-card">
+        <div class="surface-card stats-card">
           <div class="stat-item">
             <span id="stat-open" class="stat-number">0</span>
             <span class="stat-caption">Open</span>
@@ -658,7 +667,7 @@
           <div class="stat-divider"></div>
           <div id="stat-conflicts-cell" class="stat-item">
             <span id="stat-conflicts" class="stat-number">0</span>
-            <span class="stat-caption">Conflicts</span>
+            <span class="stat-caption">Overlaps</span>
           </div>
         </div>
 

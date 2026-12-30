@@ -1,16 +1,16 @@
 {
   "manifest_version": 3,
-  "name": "Project Mike Ross",
-  "short_name": "Mike Ross",
+  "name": "Ross — Page Tasks & Deadline Helper",
+  "short_name": "Ross",
   "version": "3.0.0",
-  "description": "Minimalist local-first action extractor, conflict radar, and eidetic browser memory.",
+  "description": "Turn webpages, screenshots, and voice notes into organized tasks and deadlines—100% private in your browser.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Mike Ross — Eidetic Action Memory",
+    "default_title": "Ross",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon16.png",

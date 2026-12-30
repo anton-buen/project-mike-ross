@@ -869,7 +869,7 @@ export async function buildSanitizedExportPayload() {
   };
 
   return {
-    schema: 'project-mike-ross-export',
+    schema: 'ross-export',
     version: '3.0.0',
     exported_at: new Date().toISOString(),
     counts: {

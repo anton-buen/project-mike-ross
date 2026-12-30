@@ -1,16 +1,13 @@
 /**
- * Project Mike Ross — Tailored Minimalist Popup Controller (Phase 5: Complete)
+ * Ross — Popup Controller (Scan · Add · Saved · Upcoming)
  *
  * Implements:
- * - Angle A: Batch `Scan Page` + 3-Tier AI Router + session draft persistence
- * - Angle B: Contextual `Recall` ("On This Page" & "Also on {domain}" + Archived filter),
- *   live non-blocking `Conflict Radar` across Clip, Scan Page, and Briefing,
- *   single-card Briefing agenda sections, and instant cross-context Toolbar Badge sync
- * - Phase 4 Quick Clip Modes: `Text`, `Screenshot` (DPR region crop + binary Blob Vision AI),
- *   and `Voice` (pause-tolerant Web Speech API + 60s cap)
- * - Phase 5 Sync & Lifecycle: Google Calendar (Day-1 link & UTF-8 `.ics` + OAuth API),
- *   Todoist API v1 (PKCE + Personal Token), offline `sync_queue` status pills,
- *   JSON Data Export, and two-step non-blocking Delete All Data
+ * - Scan: Batch page extraction + 3-Tier AI Router + session draft persistence
+ * - Add: Persistent unified composer (`Text`, `Crop`, `Voice`) + instant preview chips + Open tasks
+ * - Saved: Contextual `"On this page"` & `"Also on {domain}"` + search & Archived filter
+ * - Upcoming: Grouped schedule (`Time overlaps`, `Overdue`, `Today`, `Upcoming`, `No date`, `Completed`)
+ * - Sync & Privacy: Google Calendar (link & UTF-8 `.ics` + OAuth API), Todoist API v1,
+ *   JSON backup export, and two-step non-blocking Delete all
  */
 
 import {
@@ -256,6 +253,7 @@ const dom = {
   voiceTimerFill: document.getElementById('voice-timer-fill'),
   itemForm: document.getElementById('item-form'),
   quickCaptureInput: document.getElementById('quick-capture-input'),
+  draftMetaBar: document.getElementById('draft-meta-bar'),
   previewChips: document.getElementById('preview-chips'),
   clipConflictBanner: document.getElementById('clip-conflict-banner'),
   toggleDetailsBtn: document.getElementById('toggle-details-btn'),
@@ -467,7 +465,7 @@ function downloadItemAsICS(item) {
     .replace(/^-+|-+$/g, '')
     .slice(0, 36) || 'event';
   const blob = new Blob([icsString], { type: 'text/calendar;charset=utf-8' });
-  triggerBlobDownload(blob, `mike-ross-${slug}.ics`);
+  triggerBlobDownload(blob, `ross-${slug}.ics`);
 }
 
 /* ==========================================================================
@@ -938,8 +936,8 @@ async function handleExportJsonClick() {
     const jsonBytes = JSON.stringify(payload, null, 2);
     const blob = new Blob([jsonBytes], { type: 'application/json;charset=utf-8' });
     const dateStamp = formatLocalDate(new Date());
-    triggerBlobDownload(blob, `mike-ross-export-${dateStamp}.json`);
-    showTransientFeedback(dom.settingsDataFeedback, 'Exported local backup JSON.');
+    triggerBlobDownload(blob, `ross-backup-${dateStamp}.json`);
+    showTransientFeedback(dom.settingsDataFeedback, 'Exported local JSON backup.');
   } catch (error) {
     showTransientFeedback(
       dom.settingsDataFeedback,
@@ -1005,7 +1003,7 @@ async function handleConfirmWipeClick() {
     );
   } finally {
     dom.confirmWipeBtn.disabled = false;
-    dom.confirmWipeBtn.textContent = 'Confirm Wipe';
+    dom.confirmWipeBtn.textContent = 'Confirm wipe';
   }
 }
 
@@ -1017,7 +1015,7 @@ function classifyTabUrlRestriction(rawUrl) {
   if (!rawUrl) {
     return {
       restricted: true,
-      reason: 'Open a webpage first to scan it, or add a reminder manually in Clip.'
+      reason: 'Open a webpage first to scan it, or add a task manually in Add.'
     };
   }
 
@@ -1032,7 +1030,7 @@ function classifyTabUrlRestriction(rawUrl) {
     ) {
       return {
         restricted: true,
-        reason: 'Chrome blocks extensions from reading internal browser pages. You can still add a reminder in Clip.'
+        reason: 'Chrome blocks extensions from reading internal browser pages. You can still add tasks in Add.'
       };
     }
 
@@ -1042,21 +1040,21 @@ function classifyTabUrlRestriction(rawUrl) {
     ) {
       return {
         restricted: true,
-        reason: 'Chrome protects the Chrome Web Store from page scanning. Switch to any normal webpage or add a reminder in Clip.'
+        reason: 'Chrome protects the Chrome Web Store from page scanning. Switch to any normal webpage or add a task in Add.'
       };
     }
 
     if (/\.pdf(?:$|\?)/i.test(parsed.pathname)) {
       return {
         restricted: true,
-        reason: 'Built-in PDF viewers cannot be scanned directly yet. Highlight & paste text into Clip instead.'
+        reason: 'Built-in PDF viewers cannot be scanned directly. Copy and paste text into Add instead.'
       };
     }
 
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'file:') {
       return {
         restricted: true,
-        reason: 'This tab type cannot be scanned directly. Add a reminder manually in Clip.'
+        reason: 'This tab type cannot be scanned directly. Add a task manually in Add.'
       };
     }
 
@@ -1064,7 +1062,7 @@ function classifyTabUrlRestriction(rawUrl) {
   } catch {
     return {
       restricted: true,
-      reason: 'Unable to read this tab address. Add a reminder manually in Clip.'
+      reason: 'Unable to read this tab address. Add a task manually in Add.'
     };
   }
 }
@@ -1168,7 +1166,7 @@ async function inspectActiveTabForScanUI() {
         selectionPreview: ''
       };
       renderScanHeroState(
-        'Chrome prevented script access on this tab (such as a local file or protected viewer). Add a reminder in Clip instead.'
+        'Chrome prevented script access on this tab (such as a local file or protected viewer). Add a task in Add instead.'
       );
     }
   } catch {
@@ -1186,13 +1184,13 @@ function renderScanHeroState(restrictionReason = '') {
   dom.scanLaunchCard.hidden = state.isScanning;
 
   if (state.tabInfo.restricted) {
-    dom.scanContextPill.textContent = 'Protected page';
+    dom.scanContextPill.textContent = 'Protected tab';
     dom.scanContextPill.className = 'status-pill status-pill-muted';
-    dom.scanHeading.textContent = 'Cannot Scan This Tab';
+    dom.scanHeading.textContent = "Can't scan this tab";
     dom.scanCopy.textContent =
       restrictionReason ||
-      'Chrome blocks scanning on internal browser pages. You can still capture reminders manually.';
-    dom.scanPageBtn.textContent = 'Scan Unavailable Here';
+      'Chrome blocks scanning on internal browser pages. You can still add tasks manually.';
+    dom.scanPageBtn.textContent = 'Unavailable on this tab';
     dom.scanPageBtn.disabled = true;
     dom.jumpToClipBtn.hidden = false;
     return;
@@ -1203,17 +1201,17 @@ function renderScanHeroState(restrictionReason = '') {
   dom.scanContextPill.className = 'status-pill';
 
   if (state.tabInfo.hasSelection) {
-    dom.scanContextPill.textContent = `${state.tabInfo.domain || 'Active page'} · Selection`;
-    dom.scanHeading.textContent = 'Scan Highlighted Text';
-    dom.scanCopy.textContent = `Extract commitments from your selected text: "${state.tabInfo.selectionPreview}${state.tabInfo.selectionPreview.length >= 88 ? '...' : ''}"`;
-    dom.scanPageBtn.textContent = 'Scan Highlighted Text';
+    dom.scanContextPill.textContent = `${state.tabInfo.domain || 'Current page'} · Selected text`;
+    dom.scanHeading.textContent = 'Scan selected text';
+    dom.scanCopy.textContent = `Pull tasks and dates from your selection: "${state.tabInfo.selectionPreview}${state.tabInfo.selectionPreview.length >= 88 ? '...' : ''}"`;
+    dom.scanPageBtn.textContent = 'Scan selected text';
   } else {
-    dom.scanContextPill.textContent = state.tabInfo.domain || 'Active page';
+    dom.scanContextPill.textContent = state.tabInfo.domain || 'Current page';
     dom.scanHeading.textContent =
-      state.scanDrafts.length > 0 ? 'Scan Again or Review Below' : 'Turn This Page into an Action Plan';
+      state.scanDrafts.length > 0 ? 'Scan again or review below' : 'Scan this page';
     dom.scanCopy.textContent =
-      'Extract tasks, deadlines, and meetings in one pass—with highlights back to the exact sentence.';
-    dom.scanPageBtn.textContent = 'Scan This Page';
+      'Pull tasks, dates, and meetings from this page with links back to the exact line.';
+    dom.scanPageBtn.textContent = 'Scan this page';
   }
 }
 
@@ -1265,9 +1263,9 @@ async function executeBatchScanWithPayload(extractedPayload) {
   dom.scanFeedback.hidden = true;
   dom.scanProgressTitle.textContent =
     extractedPayload.mode === 'selection'
-      ? 'Extracting from highlighted text...'
-      : 'Reading page and finding commitments...';
-  dom.scanProgressSub.textContent = 'Staying private on your device';
+      ? 'Scanning selected text...'
+      : 'Scanning page for tasks and dates...';
+  dom.scanProgressSub.textContent = 'Processed privately on your device';
   dom.scanDownloadTrack.hidden = true;
   dom.scanDownloadFill.style.width = '0%';
   renderScanHeroState();
@@ -1320,8 +1318,8 @@ async function executeBatchScanWithPayload(extractedPayload) {
     if (error?.name === 'AbortError' || abortController.signal.aborted) {
       showScanFeedback('Scan cancelled.');
     } else {
-      console.error('[Mike Ross] Scan Page error:', error);
-      showScanFeedback('Unable to scan this page right now. Try highlighting a section.', true);
+      console.error('[Ross] Scan error:', error);
+      showScanFeedback('Unable to scan this page right now. Try selecting a section.', true);
     }
   } finally {
     if (activeScanAbort === abortController) {
@@ -1360,7 +1358,7 @@ async function handleScanPageClick() {
     } catch {
       state.tabInfo.restricted = true;
       renderScanHeroState(
-        'Chrome blocked reading this tab (for example, an internal viewer or restricted page). Add a reminder in Clip instead.'
+        'Chrome blocked reading this tab (for example, an internal viewer or restricted page). Add a task in Add instead.'
       );
       return;
     }
@@ -1695,7 +1693,7 @@ function updateBatchToolbarCounters() {
 
   dom.saveSelectedBtn.disabled = selectedCount === 0;
   dom.saveSelectedBtn.textContent =
-    selectedCount > 0 ? `Save Selected (${selectedCount})` : 'Select items to save';
+    selectedCount > 0 ? `Save selected (${selectedCount})` : 'Select items to save';
 }
 
 function renderBatchReviewSection() {
@@ -1840,8 +1838,8 @@ async function handleSaveSelectedClick() {
     renderBatchReviewSection();
     showScanFeedback(
       recordsToSave.length === 1
-        ? 'Saved 1 item to Up Next.'
-        : `Saved ${recordsToSave.length} items to Up Next.`
+        ? 'Saved 1 task.'
+        : `Saved ${recordsToSave.length} tasks.`
     );
   } catch (error) {
     showScanFeedback(error?.message || 'Unable to save selected items.', true);
@@ -1885,7 +1883,8 @@ async function setActiveTab(tabName) {
 }
 
 /**
- * Switches between `Text`, `Screenshot`, and `Voice` quick-capture modes inside `Clip`.
+ * Safeguard #1: Switches between `Text`, `Crop` (`screenshot`), and `Voice` inside the
+ * persistent unified composer card without ever hiding the composer shell or bottom mode bar.
  *
  * @param {'text' | 'screenshot' | 'voice'} mode
  */
@@ -1907,16 +1906,15 @@ async function setClipMode(mode) {
   dom.voiceModeBox.hidden = validMode !== 'voice';
 
   if (validMode === 'screenshot') {
-    dom.quickCaptureInput.placeholder = state.activeCropSession
-      ? 'Review or edit extracted reminder...'
-      : 'Or type a reminder manually...';
     await syncBasicActiveTabContext();
     renderScreenshotModeUI();
   } else if (validMode === 'voice') {
-    dom.quickCaptureInput.placeholder = 'Your spoken words appear here live — edit anytime...';
+    dom.quickCaptureInput.hidden = false;
+    dom.quickCaptureInput.placeholder = 'Live transcript appears here — edit anytime...';
     renderVoiceModeUI();
   } else {
-    dom.quickCaptureInput.placeholder = 'Remind me to...';
+    dom.quickCaptureInput.hidden = false;
+    dom.quickCaptureInput.placeholder = 'Add a task or deadline...';
   }
 }
 
@@ -1929,14 +1927,21 @@ function renderScreenshotModeUI() {
   dom.cropEmptyBar.hidden = hasCrop;
   dom.cropPreviewCard.hidden = !hasCrop;
 
+  if (state.clipMode === 'screenshot') {
+    dom.quickCaptureInput.hidden = !hasCrop;
+    dom.quickCaptureInput.placeholder = hasCrop
+      ? 'Edit extracted task or type a title...'
+      : 'Add a task or deadline...';
+  }
+
   if (!hasCrop) {
     if (state.tabInfo.restricted) {
       dom.cropEmptyCopy.textContent =
-        'Chrome blocks region capture on protected tabs. Switch to a normal webpage or type below.';
+        'Region capture is blocked on protected browser tabs. Switch to a normal webpage or use Text.';
       dom.startCropBtn.disabled = true;
     } else {
       dom.cropEmptyCopy.textContent =
-        'Drag across any task, schedule row, or flyer on the active page.';
+        'Select any area on this page to pull a task or date.';
       dom.startCropBtn.disabled = false;
     }
   }
@@ -2242,8 +2247,8 @@ function renderVoiceModeUI() {
     dom.voiceTimerFill.style.width = '0%';
     if (!state.isFlushingVoice) {
       dom.voiceStatusText.textContent = dom.quickCaptureInput.value.trim()
-        ? 'Tap Record to add more, or review below'
-        : 'Tap Record and speak naturally';
+        ? 'Click Record to add more, or review below'
+        : 'Click Record and speak naturally';
     }
   }
 }
@@ -2486,7 +2491,7 @@ function setDetailsDrawerOpen(open) {
   state.detailsOpen = open;
   dom.detailsDrawer.hidden = !open;
   dom.toggleDetailsBtn.setAttribute('aria-expanded', String(open));
-  dom.toggleDetailsLabel.textContent = open ? 'Hide details' : 'Edit details';
+  dom.toggleDetailsLabel.textContent = open ? 'Less' : 'Details';
 }
 
 let feedbackTimer = null;
@@ -2573,6 +2578,7 @@ function renderDraftPreviewChips() {
 
   if (!hasAnyInput) {
     dom.previewChips.hidden = true;
+    dom.draftMetaBar.hidden = true;
     return;
   }
 
@@ -2622,6 +2628,7 @@ function renderDraftPreviewChips() {
 
   if (!chips.length) {
     dom.previewChips.hidden = true;
+    dom.draftMetaBar.hidden = dom.clearDraftBtn.hidden && dom.smartFillBtn.hidden;
     return;
   }
 
@@ -2634,6 +2641,7 @@ function renderDraftPreviewChips() {
   }
   dom.previewChips.appendChild(fragment);
   dom.previewChips.hidden = false;
+  dom.draftMetaBar.hidden = false;
 }
 
 function syncQuickCaptureDraft() {
@@ -2769,6 +2777,7 @@ function resetCaptureForm() {
 
   dom.previewChips.replaceChildren();
   dom.previewChips.hidden = true;
+  dom.draftMetaBar.hidden = true;
   dom.clipConflictBanner.hidden = true;
   dom.smartFillBtn.hidden = true;
   dom.clearDraftBtn.hidden = true;
@@ -3167,9 +3176,11 @@ function renderRecallView(conflictMap = new Map()) {
     emptyEl.className = 'empty-list';
     emptyEl.textContent = query
       ? `No matches for "${state.recallQuery.trim()}".`
-      : state.recallFilter !== 'all'
-        ? 'No commitments match this filter.'
-        : 'Your saved reminders will appear here for instant search and page recall.';
+      : state.recallFilter === 'archived'
+        ? 'No archived tasks yet.'
+        : state.recallFilter !== 'all'
+          ? 'No tasks match this filter.'
+          : 'Saved tasks and page highlights will appear here.';
     dom.recallItemsList.appendChild(emptyEl);
     return;
   }
@@ -3183,30 +3194,34 @@ function renderRecallView(conflictMap = new Map()) {
   ]);
   const remainingMatches = filteredAll.filter((item) => !contextualIds.has(item.id));
 
-  if (context.domain && !query) {
+  if (context.domain && !query && state.recallFilter !== 'archived') {
     if (pageMatches.length === 0 && siteMatches.length === 0) {
       const calmNote = document.createElement('div');
       calmNote.className = 'context-calm-note';
-      calmNote.textContent = `Nothing open on ${context.domain} right now.`;
+      calmNote.textContent = `No open tasks on ${context.domain}.`;
       fragment.appendChild(calmNote);
     } else {
-      appendGroupSection(fragment, 'On This Page', pageMatches, conflictMap, 'group-label-navy');
+      appendGroupSection(fragment, 'On this page', pageMatches, conflictMap, 'group-label-navy');
       appendGroupSection(fragment, `Also on ${context.domain}`, siteMatches, conflictMap);
     }
 
     if (remainingMatches.length > 0) {
       const otherTitle =
-        pageMatches.length > 0 || siteMatches.length > 0 ? 'Other Saved Items' : 'All Saved Items';
+        pageMatches.length > 0 || siteMatches.length > 0 ? 'Other saved tasks' : 'All saved tasks';
       appendGroupSection(fragment, otherTitle, remainingMatches, conflictMap);
     }
   } else {
-    // Active search query or non-webpage tab
-    appendGroupSection(fragment, 'On This Page', pageMatches, conflictMap, 'group-label-navy');
+    // Active search query, Archived filter, or non-webpage tab
+    appendGroupSection(fragment, 'On this page', pageMatches, conflictMap, 'group-label-navy');
     if (context.domain) {
       appendGroupSection(fragment, `Also on ${context.domain}`, siteMatches, conflictMap);
     }
     const resultsLabel =
-      pageMatches.length > 0 || siteMatches.length > 0 ? 'Other Matches' : 'Matches';
+      state.recallFilter === 'archived'
+        ? 'Archived'
+        : pageMatches.length > 0 || siteMatches.length > 0
+          ? 'Other matches'
+          : 'Matches';
     appendGroupSection(fragment, resultsLabel, remainingMatches, conflictMap);
   }
 
@@ -3214,8 +3229,8 @@ function renderRecallView(conflictMap = new Map()) {
 }
 
 /**
- * Safeguard #4: Renders `Briefing` with strict single-card partitioning across open items:
- * `Needs Attention` -> `Overdue` -> `Today` -> `Upcoming` -> `Anytime`, plus collapsible `Completed`.
+ * Renders `Upcoming` with strict single-card partitioning across open items:
+ * `Time overlaps` -> `Overdue` -> `Today` -> `Upcoming` -> `No date`, plus collapsible `Completed`.
  */
 function renderBriefingView(openItems, doneItems, conflictMap) {
   dom.briefingItemsList.replaceChildren();
@@ -3237,22 +3252,22 @@ function renderBriefingView(openItems, doneItems, conflictMap) {
   if (!openItems.length && !doneItems.length) {
     const emptyEl = document.createElement('div');
     emptyEl.className = 'empty-list';
-    emptyEl.textContent = 'Nothing on your radar yet.';
+    emptyEl.textContent = 'No upcoming tasks or deadlines yet.';
     dom.briefingItemsList.appendChild(emptyEl);
     return;
   }
 
   // Partition each open item into AT MOST ONE section (no duplicate cards in DOM)
-  const needsAttention = [];
+  const timeOverlaps = [];
   const overdue = [];
   const today = [];
   const upcoming = [];
-  const anytime = [];
+  const noDate = [];
 
   for (const item of openItems) {
     const conflict = conflictMap.get(item.id);
     if (conflict?.hasScheduleConflict) {
-      needsAttention.push(item);
+      timeOverlaps.push(item);
     } else if (isItemOverdueLocal(item, now)) {
       overdue.push(item);
     } else if (item.due_date === todayDate) {
@@ -3260,16 +3275,16 @@ function renderBriefingView(openItems, doneItems, conflictMap) {
     } else if (item.due_date && item.due_date > todayDate) {
       upcoming.push(item);
     } else {
-      anytime.push(item);
+      noDate.push(item);
     }
   }
 
   const fragment = document.createDocumentFragment();
-  appendGroupSection(fragment, 'Needs Attention', needsAttention, conflictMap, 'group-label-danger');
+  appendGroupSection(fragment, 'Time overlaps', timeOverlaps, conflictMap, 'group-label-danger');
   appendGroupSection(fragment, 'Overdue', overdue, conflictMap, 'group-label-danger');
   appendGroupSection(fragment, 'Today', today, conflictMap, 'group-label-navy');
   appendGroupSection(fragment, 'Upcoming', upcoming, conflictMap);
-  appendGroupSection(fragment, 'Anytime', anytime, conflictMap);
+  appendGroupSection(fragment, 'No date', noDate, conflictMap);
 
   if (doneItems.length > 0) {
     const toggleBtn = document.createElement('button');
@@ -3324,7 +3339,7 @@ function renderAllViews() {
   if (!activeItems.length) {
     const emptyClip = document.createElement('div');
     emptyClip.className = 'empty-list';
-    emptyClip.textContent = 'Nothing up next. Type a quick reminder above or scan a page.';
+    emptyClip.textContent = 'No open tasks yet. Add one above or scan a webpage.';
     dom.clipItemsList.appendChild(emptyClip);
   } else {
     const clipFrag = document.createDocumentFragment();
@@ -3527,7 +3542,7 @@ async function handleItemListAction(event) {
         renderBatchReviewSection();
       }
     } catch (error) {
-      console.error('[Mike Ross] Failed to toggle item status:', error);
+      console.error('[Ross] Failed to toggle item status:', error);
       await refreshItemsFromDB();
     }
     return;
@@ -3562,7 +3577,7 @@ async function handleItemListAction(event) {
       notifyBadgesChanged();
       await refreshItemsFromDB();
     } catch (error) {
-      console.error('[Mike Ross] Failed to restore archived item:', error);
+      console.error('[Ross] Failed to restore archived item:', error);
     }
     return;
   }
@@ -3629,7 +3644,7 @@ async function handleItemListAction(event) {
         renderBatchReviewSection();
       }
     } catch (error) {
-      console.error('[Mike Ross] Failed to delete item:', error);
+      console.error('[Ross] Failed to delete item:', error);
     }
   }
 }
@@ -3945,7 +3960,7 @@ async function initPopup() {
       await setActiveTab('scan');
     }
   } catch (error) {
-    console.error('[Mike Ross] Popup initialization failed:', error);
+    console.error('[Ross] Popup initialization failed:', error);
     showFormFeedback('Unable to open local storage.', true);
   }
 

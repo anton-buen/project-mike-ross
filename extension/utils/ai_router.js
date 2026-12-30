@@ -327,7 +327,7 @@ function buildSystemPrompt(mode, referenceDate) {
   }
 
   return [
-    'You are Project Mike Ross, a precise action-extraction engine.',
+    'You are Ross, a precise task and deadline extraction assistant.',
     `CURRENT_DATE: ${currentDate} (${weekday})`,
     `USER_TIMEZONE: ${timezone}`,
     modeInstruction,
@@ -1062,7 +1062,7 @@ export async function routeBatchExtraction(pagePayload, options = {}) {
       if (isAbortError(err, options.signal)) {
         throw err;
       }
-      console.warn('[Mike Ross] Tier 1 Built-in AI unavailable or failed, falling back:', err?.message || err);
+      console.warn('[Ross] Tier 1 Built-in AI unavailable or failed, falling back:', err?.message || err);
     }
 
     // Tier 2: Optional User BYOK
@@ -1085,7 +1085,7 @@ export async function routeBatchExtraction(pagePayload, options = {}) {
         if (isAbortError(err, options.signal)) {
           throw err;
         }
-        console.warn('[Mike Ross] Tier 2 BYOK failed, falling back to Tier 3:', err?.message || err);
+        console.warn('[Ross] Tier 2 BYOK failed, falling back to Tier 3:', err?.message || err);
       }
     }
   }
@@ -1539,7 +1539,7 @@ export async function routeImageCapture(cropPayload, options = {}) {
       if (isAbortError(err, options.signal)) {
         throw err;
       }
-      console.warn('[Mike Ross] Tier 1 Multimodal AI unavailable, falling back:', err?.message || err);
+      console.warn('[Ross] Tier 1 Multimodal AI unavailable, falling back:', err?.message || err);
     }
 
     // Tier 2: Optional Vision BYOK
@@ -1562,7 +1562,7 @@ export async function routeImageCapture(cropPayload, options = {}) {
         if (isAbortError(err, options.signal)) {
           throw err;
         }
-        console.warn('[Mike Ross] Tier 2 Vision BYOK failed, falling back:', err?.message || err);
+        console.warn('[Ross] Tier 2 Vision BYOK failed, falling back:', err?.message || err);
       }
     }
   }

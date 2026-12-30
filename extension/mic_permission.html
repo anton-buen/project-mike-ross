@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Mike Ross — Enable Microphone</title>
+  <title>Ross — Microphone Access</title>
   <link rel="stylesheet" href="./popup.css">
   <style>
     html, body {
@@ -15,55 +15,55 @@
       align-items: center;
       justify-content: center;
       padding: 24px;
+      background-color: var(--bg-canvas);
     }
     .perm-card {
       width: 100%;
-      max-width: 380px;
-      padding: 26px 24px;
-      text-align: center;
+      max-width: 360px;
+      padding: 24px;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-card);
+      box-shadow: var(--shadow-card);
     }
     .perm-brand {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
     .perm-actions {
       display: flex;
-      flex-direction: column;
+      align-items: center;
       gap: 8px;
       margin-top: 16px;
     }
   </style>
 </head>
 <body>
-  <main class="squircle-card perm-card">
+  <main class="perm-card">
     <div class="perm-brand">
-      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="#FAFAFA" stroke="#111315" stroke-width="1.5"/>
-        <polygon points="3,6 7.5,4.2 9.2,10 7.6,11 11.2,21 3,21" fill="#111315"/>
-        <polygon points="21,6 16.5,4.2 14.8,10 16.4,11 12.8,21 21,21" fill="#111315"/>
-        <polygon points="10.2,6.5 13.8,6.5 13.1,9.3 10.9,9.3" fill="#1E3A5F"/>
-        <polygon points="10.9,9.8 13.1,9.8 14.1,17.2 12,20 9.9,17.2" fill="#1E3A5F"/>
-        <polygon points="7.5,4.2 12,6.6 9.3,8.5" fill="#FFFFFF" stroke="#111315" stroke-width="1" stroke-linejoin="round"/>
-        <polygon points="16.5,4.2 12,6.6 14.7,8.5" fill="#FFFFFF" stroke="#111315" stroke-width="1" stroke-linejoin="round"/>
+      <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="1" y="1" width="22" height="22" rx="5.5" fill="#5B46E5"/>
+        <path d="M7 4.75h5.85V8.9h4.15v10.35a.55.55 0 0 1-.88.44L12 16.6l-4.12 3.09a.55.55 0 0 1-.88-.44V5.5c0-.41.34-.75.75-.75Z" fill="#FFFFFF"/>
+        <path d="M13.55 4.75L17 8.2h-2.85a.6.6 0 0 1-.6-.6V4.75Z" fill="#DDD6FE"/>
       </svg>
-      <span class="brand-wordmark">MIKE ROSS</span>
+      <span class="brand-wordmark">Ross</span>
     </div>
 
-    <h1 id="perm-heading" class="card-heading">Enable Voice Notes</h1>
+    <h1 id="perm-heading" class="card-heading">Turn on microphone</h1>
     <p id="perm-copy" class="card-copy">
-      Allow microphone access once so you can dictate quick reminders directly inside the Mike Ross popup. Audio is transcribed live and never saved.
+      Voice notes are transcribed live in Chrome. Audio is never recorded or stored.
     </p>
 
     <p id="perm-status" class="form-feedback" role="status" aria-live="polite" hidden></p>
 
     <div class="perm-actions">
-      <button id="allow-mic-btn" type="button" class="btn btn-primary btn-pill btn-block">
-        Allow Microphone
+      <button id="allow-mic-btn" type="button" class="btn btn-primary">
+        Allow microphone
       </button>
-      <button id="close-tab-btn" type="button" class="btn btn-secondary btn-pill btn-block" hidden>
-        Close Tab
+      <button id="close-tab-btn" type="button" class="btn btn-secondary" hidden>
+        Close tab
       </button>
     </div>
   </main>

@@ -647,7 +647,7 @@ export function buildICSFileContent(itemsInput, now = new Date()) {
   const rawLines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Project Mike Ross//Eidetic Action Memory v3.0//EN',
+    'PRODID:-//Ross//Page Tasks & Deadline Helper v3.0//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH'
   ];
@@ -662,7 +662,7 @@ export function buildICSFileContent(itemsInput, now = new Date()) {
     const description = escapeICSText(buildCalendarDescriptionText(item));
 
     rawLines.push('BEGIN:VEVENT');
-    rawLines.push(`UID:${uidBase}@project-mike-ross.local`);
+    rawLines.push(`UID:${uidBase}@ross-extension.local`);
     rawLines.push(`DTSTAMP:${dtStamp}`);
 
     if (win.isAllDay) {

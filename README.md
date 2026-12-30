@@ -1,21 +1,21 @@
-# Project Mike Ross (v3.0)
+# Ross — Page Tasks & Deadline Helper (v3.0)
 
-**Minimalist, 100% local-first Chrome extension with eidetic browser memory.**
+**Trustworthy, 100% local-first Chrome extension for turning webpages, screenshots, and voice notes into organized tasks and deadlines.**
 
-Project Mike Ross turns syllabi, email threads, docs, screenshots, and voice notes into structured tasks and events—complete with verbatim `#:~:text=...` deep links back to the exact sentence on the page, live schedule conflict detection before you save, and contextual resurfacing when you return to a website.
+Ross pulls tasks, dates, and meetings from syllabi, email threads, docs, cropped page areas, and live voice notes—complete with verbatim `#:~:text=...` deep links back to the exact sentence on the page, live time-overlap checks before you save, and quiet page badges when you return to a website.
 
 ---
 
 ## Core Capabilities
 
-- **Angle A — Batch `Scan Page`**: Extracts up to 10 tasks, deadlines, exams, and meetings from the active webpage (or highlighted selection) in one pass, attaching hash-aware WICG Text-Fragment deep links (`View on page ↗`).
-- **Quick `Clip` (`Text` · `Screenshot` · `Voice`)**:
-  - **Text**: Instant `<1ms` parsed preview chips (`Tomorrow · 5:00 PM`, `High`, `#legal`) with progressive-disclosure details and 1-tap `Smart fill`.
-  - **Screenshot**: Crosshair spotlight region cropper (`OffscreenCanvas`, DPR-scaled) routed to multimodal on-device Vision AI with region-text fallback. Zero raw image bytes are ever written to disk.
+- **`Scan` — Batch Page Extraction**: Pulls up to 10 tasks, deadlines, exams, and meetings from the current webpage (or selected text) in one pass, attaching hash-aware WICG Text-Fragment deep links (`View on page ↗`).
+- **`Add` — Unified Quick Composer (`Text` · `Crop` · `Voice`)**:
+  - **Text**: Instant `<1ms` parsed preview chips (`Tomorrow · 5:00 PM`, `High`, `#work`) with progressive-disclosure details and 1-click `Smart fill`.
+  - **Crop**: Crosshair spotlight region selector (`OffscreenCanvas`, DPR-scaled) routed to multimodal on-device Vision AI with region-text fallback. Zero raw image bytes are ever written to disk.
   - **Voice**: Pause-tolerant Web Speech dictation (`60s` cap) with live preview chips and automatic structuring.
-- **Angle B — Eidetic Memory (`Recall` & `Conflict Radar`)**:
-  - **Contextual Resurface & Silk Navy Badge**: Quietly displays the open item count (`#1E3A5F` badge) on the toolbar icon when revisiting a page or domain with open commitments, surfacing `"On This Page"` vs `"Also on {domain}"` in **Recall**.
-  - **Live Conflict Radar**: Flags overlapping scheduled events, duplicate commitments, and busy days *before* you save—both inline in **Clip** / **Scan Page** and inside **Briefing**.
+- **`Saved` & `Upcoming` — Contextual Recall & Overlap Detection**:
+  - **Contextual Resurface & Iris Violet Badge**: Quietly displays the open task count (`#5B46E5` badge) on the toolbar icon when revisiting a page or domain with open tasks, surfacing `"On this page"` vs `"Also on {domain}"` in **Saved**.
+  - **Live Time Overlap Checks**: Flags overlapping scheduled events, duplicate tasks, and busy days *before* you save—both inline in **Add** / **Scan** and inside **Upcoming** (`Time overlaps`, `Overdue`, `Today`, `Upcoming`, `No date`).
 - **3-Tier Resilient AI Router**:
   1. **Tier 1**: Chrome Built-in AI (`LanguageModel` Prompt API — 100% private and on-device).
   2. **Tier 2**: Optional Bring-Your-Own-Key (BYOK) HTTPS endpoint (OpenAI-compatible or Gemini REST), gated by runtime `chrome.permissions.request()`.
@@ -39,7 +39,7 @@ Project Mike Ross turns syllabi, email threads, docs, screenshots, and voice not
 1. Open Google Chrome and navigate to `chrome://extensions`.
 2. Toggle **Developer mode** ON in the top-right corner.
 3. Click **Load unpacked** and select the [`extension/`](./extension) directory inside this repository.
-4. Pin **Project Mike Ross** (suit-and-tie monogram) to your Chrome toolbar.
+4. Pin **Ross** (Iris Violet bookmark-fold icon) to your Chrome toolbar.
 
 ---
 
@@ -47,11 +47,11 @@ Project Mike Ross turns syllabi, email threads, docs, screenshots, and voice not
 
 ### 1. Chrome Built-in AI (Tier 1 On-Device)
 On supported desktop hardware in modern Chrome builds:
-1. Enable `chrome://flags/#optimization-guide-on-device-model` (**Enabled BypassPerfRequirement**) and `chrome://flags/#prompt-api-for-gemini-nano` (plus `#prompt-api-for-gemini-nano-multimodal-input` for on-device Screenshot Vision).
-2. Relaunch Chrome. Open **Preferences (`⚙`)** in Mike Ross to verify `On-device AI ready` / `On-device AI available`.
+1. Enable `chrome://flags/#optimization-guide-on-device-model` (**Enabled BypassPerfRequirement**) and `chrome://flags/#prompt-api-for-gemini-nano` (plus `#prompt-api-for-gemini-nano-multimodal-input` for on-device Crop Vision).
+2. Relaunch Chrome. Open **Preferences (`⚙`)** in Ross to verify `On-device AI ready` / `On-device AI available`.
 
 ### 2. Google Calendar Direct API Sync (Optional)
-Every dated item works out of the box with **Calendar ↗** and **`.ics`** download. To enable 1-tap background push via the Google Calendar API:
+Every dated item works out of the box with **Calendar ↗** and **`.ics`** download. To enable 1-click background push via the Google Calendar API:
 - **Unpacked Testing via Preferences**: Create an OAuth 2.0 Web Application Client ID in Google Cloud Console (enable the **Google Calendar API**, add scope `https://www.googleapis.com/auth/calendar.events`, and add the exact `https://<extension-id>.chromiumapp.org/google` Authorized Redirect URI shown inside **Preferences → Google Calendar → Setup**), then paste the Client ID into Preferences and click **Connect Google**.
 - **Production Chrome Web Store `manifest.json` (`getAuthToken`)**: Register a Chrome Extension OAuth Client ID bound to your published extension ID and add this block to `extension/manifest.json` before zipping:
   ```json
@@ -73,16 +73,16 @@ Open **Preferences (`⚙`) → Todoist sync → Setup**:
 ## Chrome Web Store Submission Checklist
 
 ### Single-Purpose Summary
-> Project Mike Ross extracts actionable tasks, deadlines, and events from webpages or quick notes into a private, local-first browser agenda with schedule conflict detection and contextual page recall.
+> Ross extracts tasks, deadlines, and events from webpages, screenshots, or voice notes into a private, local-first browser task list with time-overlap detection and page-level recall.
 
 ### Least-Privilege Permission Justifications
 
 | Permission | Chrome Web Store Reviewer Justification |
 |------------|----------------------------------------|
 | `storage` | Persists user preferences in `chrome.storage.local` and temporary in-review scan/crop drafts in RAM-only `chrome.storage.session`. |
-| `activeTab` | Grants temporary access to the current tab strictly when the user clicks **Scan This Page** or **Select Region on Page**. |
+| `activeTab` | Grants temporary access to the current tab strictly when the user clicks **Scan this page** or **Select area**. |
 | `scripting` | Injects `content_script.js` or `crop_tool.js`/`crop_tool.css` on-demand when initiated by the user, avoiding persistent `<all_urls>` content scripts. |
-| `tabs` | Reads the active tab's URL/hostname locally to update the contextual toolbar badge count and surface open commitments saved from that page or site. |
+| `tabs` | Reads the active tab's URL/hostname locally to update the contextual toolbar badge count and surface open tasks saved from that page or site. |
 | `alarms` | Drives MV3-compliant exponential backoff retries for offline Calendar/Todoist sync jobs and runs daily 30-day archival maintenance. |
 | `identity` | Authenticates opt-in Google Calendar and Todoist OAuth 2.0 PKCE flows without a backend server. |
 | `optional_host_permissions` (`https://*/*`) | Requested dynamically at runtime via `chrome.permissions.request()` *only* for specific origins the user explicitly configures (Google Calendar API, Todoist API, or a user-supplied BYOK AI endpoint). Zero host permissions are requested at install time. |

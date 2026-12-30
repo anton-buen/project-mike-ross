@@ -1,15 +1,15 @@
 /**
- * Project Mike Ross — MV3 Background Service Worker (Phase 5: Complete)
+ * Ross — MV3 Background Service Worker
  *
  * Responsibilities:
  * - Non-destructively merge `DEFAULT_SETTINGS` with existing `chrome.storage.local`
  *   settings on install/reload and initialize `MikeRossDB` v1.
- * - Maintain per-tab Silk Navy (`#1E3A5F`) toolbar badge counts (`settings.auto_badge`).
+ * - Maintain per-tab Iris Violet (`#5B46E5`) toolbar badge counts (`settings.auto_badge`).
  * - Atomically capture & crop user-selected tab regions on `OffscreenCanvas` into
  *   RAM-only `chrome.storage.session` (zero raw image bytes persisted to disk).
- * - Safeguard #1 & #2: Execute interactive Google Calendar / Todoist PKCE OAuth flows
- *   and serialize all external API syncs + `chrome.alarms` / `online` queue flushes.
- * - Run daily 30-day archival maintenance and Safeguard #4 non-blocking full wipe.
+ * - Execute interactive Google Calendar / Todoist PKCE OAuth flows and serialize all
+ *   external API syncs + `chrome.alarms` / `online` queue flushes.
+ * - Run daily 30-day archival maintenance and non-blocking full wipe.
  */
 
 import {
@@ -37,7 +37,7 @@ import {
   disconnectTodoist
 } from './utils/todoist.js';
 
-const BADGE_BG_COLOR = '#1E3A5F';
+const BADGE_BG_COLOR = '#5B46E5';
 const BADGE_TEXT_COLOR = '#FFFFFF';
 const CLIP_CROP_SESSION_KEY = 'clip_crop_session';
 const MAX_CROPPED_DIMENSION_PX = 1440;
@@ -172,7 +172,7 @@ async function handleCaptureCroppedRegion(message, sender) {
 
     return { ok: true, popupOpened };
   } catch (error) {
-    console.error('[Mike Ross] Screenshot crop failed:', error);
+    console.error('[Ross] Screenshot crop failed:', error);
     return {
       ok: false,
       popupOpened: false,
@@ -294,7 +294,7 @@ async function refreshAllActiveTabBadges() {
       )
     );
   } catch (error) {
-    console.error('[Mike Ross] Badge refresh error:', error);
+    console.error('[Ross] Badge refresh error:', error);
   }
 }
 
@@ -337,7 +337,7 @@ async function runDailyMaintenanceCheck() {
       broadcastSyncStateUpdated();
     }
   } catch (error) {
-    console.warn('[Mike Ross] Daily archival maintenance check skipped:', error?.message || error);
+    console.warn('[Ross] Daily archival maintenance check skipped:', error?.message || error);
   }
 }
 
@@ -385,7 +385,7 @@ async function initializeExtension() {
     await refreshAllActiveTabBadges();
     await flushSyncQueue({ onStateChanged: broadcastSyncStateUpdated });
   } catch (error) {
-    console.error('[Mike Ross] Service worker initialization error:', error);
+    console.error('[Ross] Service worker initialization error:', error);
   }
 }
 
