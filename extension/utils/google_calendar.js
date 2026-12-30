@@ -299,7 +299,7 @@ export async function connectGoogleCalendarInteractive(rawSettings = {}) {
   const prefsClientId = String(settings.google_client_id || '').trim();
   if (!prefsClientId) {
     throw createSyncError(
-      'Enter a Google OAuth Client ID in Preferences (or use instant "Calendar ↗" / ".ics" with zero setup).',
+      'Enter a Google OAuth Client ID in Preferences (or use instant "Calendar" / ".ics" with zero setup).',
       { retryable: false }
     );
   }

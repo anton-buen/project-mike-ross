@@ -8,21 +8,27 @@ Ross pulls tasks, dates, and meetings from syllabi, email threads, docs, cropped
 
 ## Core Capabilities
 
-- **`Scan` — Batch Page Extraction**: Pulls up to 10 tasks, deadlines, exams, and meetings from the current webpage (or selected text) in one pass, attaching hash-aware WICG Text-Fragment deep links (`View on page ↗`).
-- **`Add` — Unified Quick Composer (`Text` · `Crop` · `Voice`)**:
-  - **Text**: Instant `<1ms` parsed preview chips (`Tomorrow · 5:00 PM`, `High`, `#work`) with progressive-disclosure details and 1-click `Smart fill`.
+- **Quick Omnibox (Default) & Classic 4-Tab Toggle**:
+  - **Quick Omnibox**: Opens straight into a calm, warm editorial prompt (`"Write, paste, or dictate a task..."`) with 1-tap voice dictation, 1-tap webpage region crop with inline attachment thumbnail, automatic conversational and Taglish phrasing cleanup on `Enter`, an inline `"Scan this page"` bar, and progressive-disclosure single-row task cards.
+  - **Classic Tabs Toggle**: Switch anytime between **Quick Omnibox** and the 4-tab layout (`Scan`, `Add`, `Saved`, `Upcoming`) from the top-right header toggle without losing typed text, active scans, or cropped snippets.
+- **Global Keyboard Shortcuts (Zero Extra Permissions)**:
+  - `Alt+R` (`MacCtrl+R` on macOS): Open Ross quick capture with the input already focused.
+  - `Alt+Shift+C` (`MacCtrl+Shift+C` on macOS): Launch (or cancel) area crop directly on the current webpage in one step.
+- **`Scan` — Batch Page Extraction**: Pulls up to 10 tasks, deadlines, exams, and meetings from the current webpage (or selected text) in one pass, attaching hash-aware WICG Text-Fragment deep links (`View on page`).
+- **`Add` — Multimodal Capture (`Text` · `Crop` · `Voice`)**:
+  - **Text & Conversational Cleanup**: Instant `<1ms` parsed preview chips (`Tomorrow, 5:00 PM`, `High`, `#work`), plus automatic AI phrasing cleanup for messy speech or mixed-language/Taglish notes with a `3.5s` offline fallback.
   - **Crop**: Crosshair spotlight region selector (`OffscreenCanvas`, DPR-scaled) routed to multimodal on-device Vision AI with region-text fallback. Zero raw image bytes are ever written to disk.
-  - **Voice**: Pause-tolerant Web Speech dictation (`60s` cap) with live preview chips and automatic structuring.
+  - **Voice**: 1-tap pause-tolerant Web Speech dictation (`60s` cap) with an Iris Violet pulse dot, tabular `0:00` timer, and automatic structuring.
 - **`Saved` & `Upcoming` — Contextual Recall & Overlap Detection**:
-  - **Contextual Resurface & Iris Violet Badge**: Quietly displays the open task count (`#5B46E5` badge) on the toolbar icon when revisiting a page or domain with open tasks, surfacing `"On this page"` vs `"Also on {domain}"` in **Saved**.
-  - **Live Time Overlap Checks**: Flags overlapping scheduled events, duplicate tasks, and busy days *before* you save—both inline in **Add** / **Scan** and inside **Upcoming** (`Time overlaps`, `Overdue`, `Today`, `Upcoming`, `No date`).
+  - **Contextual Resurface & Iris Violet Badge**: Quietly displays the open task count (`#5B46E5` badge) on the toolbar icon when revisiting a page or domain with open tasks, surfacing `"On this page"` automatically at the top of your feed.
+  - **Live Time Overlap Checks**: Flags overlapping scheduled events, duplicate tasks, and busy days *before* you save—both inline in the composer/batch checklist and inside **Upcoming** (`Time overlaps`, `Overdue`, `Today`, `Upcoming`, `No date`).
 - **3-Tier Resilient AI Router**:
   1. **Tier 1**: Chrome Built-in AI (`LanguageModel` Prompt API — 100% private and on-device).
   2. **Tier 2**: Optional Bring-Your-Own-Key (BYOK) HTTPS endpoint (OpenAI-compatible or Gemini REST), gated by runtime `chrome.permissions.request()`.
   3. **Tier 3**: Zero-dependency deterministic offline JS parser (`deterministic_parser.js`) so every feature works offline on any hardware.
 - **Day-1 Calendar & Todoist Sync**:
-  - **Google Calendar**: Zero-setup `Calendar ↗` template links and strict RFC 5545 `.ics` downloads on Day 1, plus optional OAuth (`calendar.events`) direct API push.
-  - **Todoist Unified API v1**: Supports both Personal API Tokens and OAuth 2.0 PKCE (`POST https://api.todoist.com/api/v1/tasks`), backed by an offline-resilient `sync_queue` with `chrome.alarms` exponential backoff (`5s` → `30s` → `5m` → `30m`).
+  - **Google Calendar**: Zero-setup `Calendar` template links and strict RFC 5545 `.ics` downloads on Day 1, plus optional OAuth (`calendar.events`) direct API push.
+  - **Todoist Unified API v1**: Supports both Personal API Tokens and OAuth 2.0 PKCE (`POST https://api.todoist.com/api/v1/tasks`), backed by an offline-resilient `sync_queue` with `chrome.alarms` exponential backoff (`5s` -> `30s` -> `5m` -> `30m`).
 
 ---
 
@@ -48,11 +54,11 @@ Ross pulls tasks, dates, and meetings from syllabi, email threads, docs, cropped
 ### 1. Chrome Built-in AI (Tier 1 On-Device)
 On supported desktop hardware in modern Chrome builds:
 1. Enable `chrome://flags/#optimization-guide-on-device-model` (**Enabled BypassPerfRequirement**) and `chrome://flags/#prompt-api-for-gemini-nano` (plus `#prompt-api-for-gemini-nano-multimodal-input` for on-device Crop Vision).
-2. Relaunch Chrome. Open **Preferences (`⚙`)** in Ross to verify `On-device AI ready` / `On-device AI available`.
+2. Relaunch Chrome. Open **Preferences** in Ross to verify `On-device AI ready` / `On-device AI available`.
 
 ### 2. Google Calendar Direct API Sync (Optional)
-Every dated item works out of the box with **Calendar ↗** and **`.ics`** download. To enable 1-click background push via the Google Calendar API:
-- **Unpacked Testing via Preferences**: Create an OAuth 2.0 Web Application Client ID in Google Cloud Console (enable the **Google Calendar API**, add scope `https://www.googleapis.com/auth/calendar.events`, and add the exact `https://<extension-id>.chromiumapp.org/google` Authorized Redirect URI shown inside **Preferences → Google Calendar → Setup**), then paste the Client ID into Preferences and click **Connect Google**.
+Every dated item works out of the box with **Calendar** links and **`.ics`** download. To enable 1-click background push via the Google Calendar API:
+- **Unpacked Testing via Preferences**: Create an OAuth 2.0 Web Application Client ID in Google Cloud Console (enable the **Google Calendar API**, add scope `https://www.googleapis.com/auth/calendar.events`, and add the exact `https://<extension-id>.chromiumapp.org/google` Authorized Redirect URI shown inside **Preferences -> Google Calendar -> Setup**), then paste the Client ID into Preferences and click **Connect Google**.
 - **Production Chrome Web Store `manifest.json` (`getAuthToken`)**: Register a Chrome Extension OAuth Client ID bound to your published extension ID and add this block to `extension/manifest.json` before zipping:
   ```json
   "oauth2": {
@@ -64,8 +70,8 @@ Every dated item works out of the box with **Calendar ↗** and **`.ics`** downl
   ```
 
 ### 3. Todoist Sync (API v1)
-Open **Preferences (`⚙`) → Todoist sync → Setup**:
-- **Fastest (Personal Token)**: Copy your API token from **Todoist Settings → Integrations → Developer**, paste it into **Personal API Token**, and click **Save token**.
+Open **Preferences -> Todoist sync -> Setup**:
+- **Fastest (Personal Token)**: Copy your API token from **Todoist Settings -> Integrations -> Developer**, paste it into **Personal API Token**, and click **Save token**.
 - **OAuth 2.0 PKCE**: Register an app in the Todoist App Management Console using the `https://<extension-id>.chromiumapp.org/todoist` OAuth Redirect URI displayed in Preferences, paste your `client_id`, and click **Connect OAuth**.
 
 ---

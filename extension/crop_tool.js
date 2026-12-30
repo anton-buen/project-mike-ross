@@ -14,8 +14,8 @@
 
 (() => {
   if (globalThis.__MIKE_ROSS_CROP_TOOL_LOADED__) {
-    if (typeof globalThis.__MIKE_ROSS_START_CROP__ === 'function') {
-      globalThis.__MIKE_ROSS_START_CROP__();
+    if (typeof globalThis.__MIKE_ROSS_TOGGLE_CROP__ === 'function') {
+      globalThis.__MIKE_ROSS_TOGGLE_CROP__();
     }
     return;
   }
@@ -351,12 +351,52 @@
     window.addEventListener('touchmove', preventScroll, { passive: false, capture: true });
   }
 
+  function isOverlayMounted() {
+    return Boolean(
+      typeof activeCleanup === 'function' || document.getElementById('mike-ross-crop-root')
+    );
+  }
+
+  function toggleCropOverlay() {
+    if (isOverlayMounted()) {
+      if (typeof activeCleanup === 'function') {
+        activeCleanup(true);
+      } else {
+        document.documentElement.classList.remove('mike-ross-cropping');
+        document.getElementById('mike-ross-crop-root')?.remove();
+        chrome.runtime.sendMessage({ type: 'REMOVE_CROP_CSS' }).catch(() => {});
+      }
+      return false;
+    }
+    startCropOverlay();
+    return true;
+  }
+
   globalThis.__MIKE_ROSS_START_CROP__ = startCropOverlay;
+  globalThis.__MIKE_ROSS_TOGGLE_CROP__ = toggleCropOverlay;
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === 'QUERY_CROP_STATE') {
+      sendResponse({
+        ok: true,
+        loaded: true,
+        active: isOverlayMounted()
+      });
+      return false;
+    }
+    if (message?.type === 'CANCEL_CROP_OVERLAY') {
+      if (typeof activeCleanup === 'function') {
+        activeCleanup(true);
+      } else {
+        document.documentElement.classList.remove('mike-ross-cropping');
+        document.getElementById('mike-ross-crop-root')?.remove();
+      }
+      sendResponse({ ok: true, active: false });
+      return false;
+    }
     if (message?.type === 'START_CROP_OVERLAY') {
       startCropOverlay();
-      sendResponse({ ok: true });
+      sendResponse({ ok: true, active: true });
       return false;
     }
     return false;

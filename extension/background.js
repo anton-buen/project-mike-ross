@@ -190,6 +190,107 @@ async function handleCaptureCroppedRegion(message, sender) {
 }
 
 /**
+ * Checks whether a tab URL allows on-demand script/CSS injection for region cropping.
+ * Explicitly blocks `chrome://`, `edge://`, `about:`, `chrome-extension://`,
+ * `view-source:`, Chrome Web Store pages, and built-in `.pdf` viewers.
+ *
+ * @param {string | null | undefined} rawUrl
+ * @returns {boolean}
+ */
+function isCropInjectableUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (
+      parsed.protocol !== 'http:' &&
+      parsed.protocol !== 'https:' &&
+      parsed.protocol !== 'file:'
+    ) {
+      return false;
+    }
+    if (
+      parsed.hostname === 'chromewebstore.google.com' ||
+      (parsed.hostname === 'chrome.google.com' && parsed.pathname.startsWith('/webstore'))
+    ) {
+      return false;
+    }
+    if (/\.pdf(?:$|\?)/i.test(parsed.pathname)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Idempotently toggles or launches the region crop overlay on the active tab.
+ * - If the crop overlay is already mounted on the tab, cancels and tears it down cleanly.
+ * - If `crop_tool.js` was loaded previously on the tab and is idle, injects CSS and starts it.
+ * - Otherwise injects `crop_tool.css` and `crop_tool.js` in one step.
+ * - Catches protected `chrome://` / restricted tabs quietly with zero console errors.
+ *
+ * @param {chrome.tabs.Tab | null | undefined} [providedTab]
+ * @returns {Promise<{ ok: boolean, action: 'started' | 'cancelled' | 'restricted' }>}
+ */
+async function launchOrToggleQuickCropOnTab(providedTab) {
+  try {
+    let targetTab = providedTab;
+    if (!targetTab || typeof targetTab.id !== 'number') {
+      const [queriedTab] = await chrome.tabs.query({
+        active: true,
+        lastFocusedWindow: true
+      });
+      targetTab = queriedTab;
+    }
+
+    if (
+      !targetTab ||
+      typeof targetTab.id !== 'number' ||
+      !isCropInjectableUrl(targetTab.url)
+    ) {
+      return { ok: false, action: 'restricted' };
+    }
+
+    const tabId = targetTab.id;
+    const probe = await chrome.tabs
+      .sendMessage(tabId, { type: 'QUERY_CROP_STATE' })
+      .catch(() => null);
+
+    if (probe?.active) {
+      await chrome.tabs
+        .sendMessage(tabId, { type: 'CANCEL_CROP_OVERLAY' })
+        .catch(() => {});
+      await chrome.scripting
+        .removeCSS({ target: { tabId }, files: ['crop_tool.css'] })
+        .catch(() => {});
+      return { ok: true, action: 'cancelled' };
+    }
+
+    await chrome.scripting.insertCSS({
+      target: { tabId },
+      files: ['crop_tool.css']
+    });
+
+    if (probe?.loaded) {
+      await chrome.tabs.sendMessage(tabId, { type: 'START_CROP_OVERLAY' });
+    } else {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['crop_tool.js']
+      });
+    }
+
+    return { ok: true, action: 'started' };
+  } catch {
+    // Gracefully swallow script-access errors on protected/unloaded tabs without console noise.
+    return { ok: false, action: 'restricted' };
+  }
+}
+
+/**
  * Checks if a URL is eligible for contextual Recall badge matching.
  *
  * @param {string | null | undefined} rawUrl
@@ -440,6 +541,14 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
 });
 
+if (typeof chrome !== 'undefined' && chrome.commands?.onCommand) {
+  chrome.commands.onCommand.addListener((command, tab) => {
+    if (command === 'quick-crop') {
+      launchOrToggleQuickCropOnTab(tab);
+    }
+  });
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') {
     return false;
@@ -449,6 +558,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     refreshAllActiveTabBadges()
       .then(() => sendResponse({ ok: true }))
       .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (message.type === 'LAUNCH_OR_TOGGLE_CROP') {
+    launchOrToggleQuickCropOnTab(null)
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: false, action: 'restricted' }));
     return true;
   }
 

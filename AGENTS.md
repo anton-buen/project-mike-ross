@@ -17,3 +17,8 @@
 3. Keep files small, modular, and clearly commented so I can read and understand every file we ship.
 4. After implementing a phase, give me step-by-step manual verification instructions for `chrome://extensions` (Developer Mode -> Load unpacked).
 5. Never run `git commit` or `git push` automatically—let me test first and approve each commit.
+
+## UI Craft & Zero-Emoji Guardrails
+- NEVER use Unicode emojis or dingbat symbols anywhere in HTML, CSS, JS strings, placeholders, toasts, code comments, or Markdown docs.
+- Use only crisp, uniform monochrome inline `<svg>` vector icons (`viewBox="0 0 24 24"`, `1.75` stroke-width, `stroke="currentColor"`, `fill="none"`, rounded caps and joins) with proper `aria-label` or `aria-hidden="true"` attributes.
+- Keep code modular, readable, and clearly commented in plain English so every helper function is easy to follow line by line.

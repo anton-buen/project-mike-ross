@@ -31,7 +31,7 @@ allowBtn.addEventListener('click', async () => {
 
     headingEl.textContent = 'Microphone is on';
     copyEl.textContent =
-      'You can close this tab and use Voice in Ross from your toolbar anytime.';
+      'You can close this tab and tap the microphone button in Ross anytime.';
     showStatus('Microphone access enabled.');
     allowBtn.hidden = true;
     closeBtn.hidden = false;

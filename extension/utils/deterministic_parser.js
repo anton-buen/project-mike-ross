@@ -12,21 +12,28 @@
 const WEEKDAYS = Object.freeze({
   sunday: 0,
   sun: 0,
+  linggo: 0,
   monday: 1,
   mon: 1,
+  lunes: 1,
   tuesday: 2,
   tue: 2,
   tues: 2,
+  martes: 2,
   wednesday: 3,
   wed: 3,
+  miyerkules: 3,
   thursday: 4,
   thu: 4,
   thur: 4,
   thurs: 4,
+  huwebes: 4,
   friday: 5,
   fri: 5,
+  biyernes: 5,
   saturday: 6,
-  sat: 6
+  sat: 6,
+  sabado: 6
 });
 
 const MONTHS = Object.freeze({
@@ -52,7 +59,40 @@ const ACTION_OR_EVENT_SIGNAL_REGEX =
   /\b(submit|send|review|finish|complete|write|draft|prepare|upload|deliver|schedule|meeting|call|sync|interview|appointment|lecture|workshop|presentation|demo|standup|office\s+hours)\b/i;
 
 const BOILERPLATE_NOISE_REGEX =
-  /^(?:copyright\s*©|all\s+rights\s+reserved|privacy\s+policy|terms\s+of\s+service|cookie\s+preferences|last\s+updated|published\s+on|posted\s+on|sign\s+in|log\s+in|subscribe|skip\s+to\s+content)\b/i;
+  /^(?:copyright(?:\s*\u00A9)?|all\s+rights\s+reserved|privacy\s+policy|terms\s+of\s+service|cookie\s+preferences|last\s+updated|published\s+on|posted\s+on|sign\s+in|log\s+in|subscribe|skip\s+to\s+content)\b/i;
+
+/** Conversational & Taglish detection patterns for Omnibox Enter routing. */
+const CONVERSATIONAL_PHRASE_REGEX =
+  /\b(i\s+have|i'?ve\s+got|i\s+need\s+to|i\s+should|i\s+must|we\s+have|we\s+need\s+to|don'?t\s+forget|remind\s+me|make\s+sure|please|uh+|um+|basically|actually|later)\b/i;
+
+const TAGLISH_MARKER_REGEX =
+  /\b(tapos|yung|iyon|ito|ang|mga|natin|ko|mo|niya|nila|kami|tayo|ako|ikaw|bukas|mamaya|mamayang|ngayon|ngayong|kailangan|dapat|tawag|pulong|usap|paki|para\s+sa|na\s+lang|muna|po|kasi|pero)\b/i;
+
+/**
+ * Checks whether quick-capture text looks conversational, multi-clause, or
+ * code-switched/Taglish (warranting bounded AI phrasing cleanup on Enter),
+ * while returning `false` for clean, short commands like `"Submit report Friday 5pm"`.
+ *
+ * @param {string} rawText
+ * @returns {boolean}
+ */
+export function isConversationalOrCodeSwitched(rawText) {
+  const trimmed = typeof rawText === 'string' ? rawText.trim() : '';
+  if (!trimmed) {
+    return false;
+  }
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length > 8) {
+    return true;
+  }
+  if (/[.!?;]\s+\S/.test(trimmed) || /\s+\.\s+/.test(trimmed) || /\r?\n/.test(trimmed)) {
+    return true;
+  }
+  if (CONVERSATIONAL_PHRASE_REGEX.test(trimmed) || TAGLISH_MARKER_REGEX.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * Formats a JS Date object as a local `YYYY-MM-DD` ISO calendar string
@@ -123,13 +163,15 @@ export function extractDueDate(text, referenceDate = new Date()) {
     }
   }
 
-  // 2. Relative: tomorrow / tmrw / today / tonight
-  const tomorrowMatch = text.match(/\b(tomorrow|tmrw)\b/i);
+  // 2. Relative: tomorrow / tmrw / bukas / today / tonight / later / mamaya / ngayon
+  const tomorrowMatch = text.match(/\b(tomorrow|tmrw|bukas)\b/i);
   if (tomorrowMatch) {
     return { due_date: formatLocalDate(addDays(today, 1)), matchedText: tomorrowMatch[0] };
   }
 
-  const todayMatch = text.match(/\b(today|tonight)\b/i);
+  const todayMatch = text.match(
+    /\b(today|tonight|later(?:\s+(?:today|tonight|on))?|mamaya|mamayang\s+(?:umaga|hapon|gabi)|ngayong\s+araw|ngayong\s+gabi|ngayon)\b/i
+  );
   if (todayMatch) {
     return { due_date: formatLocalDate(today), matchedText: todayMatch[0] };
   }
@@ -152,8 +194,8 @@ export function extractDueDate(text, referenceDate = new Date()) {
     return { due_date: formatLocalDate(addDays(today, 7)), matchedText: nextWeekMatch[0] };
   }
 
-  // 4. Named weekdays: "next Friday", "this Monday", "on Wednesday", or bare "Friday"
-  const weekdayRegex = /\b(?:(next|this|on)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)\b/i;
+  // 4. Named weekdays: "next Friday", "this Monday", "sa Lunes", or bare "Friday"
+  const weekdayRegex = /\b(?:(next|this|on|sa|ngayong)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat|linggo|lunes|martes|miyerkules|huwebes|biyernes|sabado)\b/i;
   const weekdayMatch = text.match(weekdayRegex);
   if (weekdayMatch) {
     const modifier = (weekdayMatch[1] || '').toLowerCase();
@@ -161,7 +203,7 @@ export function extractDueDate(text, referenceDate = new Date()) {
     const currentDay = today.getDay();
 
     let diff = (targetDay - currentDay + 7) % 7;
-    if (diff === 0 && modifier !== 'this') {
+    if (diff === 0 && modifier !== 'this' && modifier !== 'ngayong') {
       diff = 7;
     }
     return { due_date: formatLocalDate(addDays(today, diff)), matchedText: weekdayMatch[0] };
@@ -278,13 +320,22 @@ export function extractDueTime(text) {
  * @returns {{ priority: 'low' | 'medium' | 'high', matchedText: string | null }}
  */
 export function extractPriority(text, defaultPriority = 'medium') {
-  const removableHighMatch = text.match(/\b(urgent|asap|critical|immediately|high\s+priority|p0|p1)\b|!{2,}/i);
+  const taglishMetaHighMatch = text.match(
+    /\b(?:tapos\s+)?(?:yung\s+(?:tawag|meeting|pulong|task|usap)\s+(?:doon|dun|niyan)\s+)?(?:mataas\s+na\s+priority|high\s+priority|priority\s+niya|importante\s+ito|kailangan\s+agad)\b/i
+  );
+  if (taglishMetaHighMatch) {
+    return { priority: 'high', matchedText: taglishMetaHighMatch[0] };
+  }
+
+  const removableHighMatch = text.match(
+    /\b(urgent|asap|critical|immediately|high\s+priority|top\s+priority|kailangan\s+agad|p0|p1)\b|!{2,}/i
+  );
   if (removableHighMatch) {
     return { priority: 'high', matchedText: removableHighMatch[0] };
   }
 
   // Substantive high-stakes event words elevate priority without stripping the noun from the title
-  if (/\b(important|mandatory|final\s+exam|midterm)\b/i.test(text)) {
+  if (/\b(important|importante|mandatory|final\s+exam|midterm)\b/i.test(text)) {
     return { priority: 'high', matchedText: null };
   }
 
@@ -307,7 +358,7 @@ export function extractPriority(text, defaultPriority = 'medium') {
  * @returns {'task' | 'event'}
  */
 export function extractItemType(text) {
-  const hasEventKeyword = /\b(meeting|call|sync|interview|appointment|lecture|class|exam|midterm|quiz|demo|standup|lunch|dinner|coffee|workshop|webinar|session|office\s+hours)\b/i.test(text);
+  const hasEventKeyword = /\b(meeting|call|sync|interview|appointment|lecture|class|exam|midterm|quiz|demo|standup|lunch|dinner|coffee|workshop|webinar|session|office\s+hours|tawag|pulong|miting)\b/i.test(text);
   const hasTaskKeyword = /\b(submit|send|review|finish|complete|write|read|draft|fix|pay|buy|email|prepare|upload|turn\s+in|hand\s+in|due|assignment|homework|problem\s+set|deliver)\b/i.test(text);
 
   if (hasEventKeyword && !hasTaskKeyword) {
@@ -330,18 +381,54 @@ export function extractTags(text, defaultTags = []) {
 }
 
 /**
- * Produces a concise action title (<= 60 chars) by removing extracted date/time/priority
- * metadata tokens when doing so still leaves a meaningful subject phrase.
+ * Strips conversational first-person lead-ins and capitalizes the first character
+ * when the original phrase was typed/dictated in lowercase.
+ *
+ * @param {string} phrase
+ * @param {boolean} capitalizeIfLower
+ * @returns {string}
+ */
+function polishActionPhrase(phrase, capitalizeIfLower = false) {
+  const stripped = phrase
+    .replace(
+      /^(?:please\s+)?(?:remind\s+me\s+to|don'?t\s+forget\s+to|i\s+have\s+(?:a|an)\s+|i\s+have\s+to\s+|i\s+have\s+|i'?ve\s+got\s+(?:a|an)\s+|i\s+need\s+to\s+|i\s+should\s+|we\s+have\s+(?:a|an)\s+|we\s+need\s+to\s+|meron\s+akong\s+|may\s+|kailangan\s+kong\s+|paki[-\s]*|action\s*item:|next\s*step:|todo:|task:|note:)\s*/i,
+      ''
+    )
+    .replace(/\(\s*\)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/[\s,\-–—:;]+$/g, '')
+    .replace(/\.+$/g, '')
+    .replace(/\b(?:is\s+due|due|at|by|on|for|sa|na)\s*$/i, '')
+    .replace(/^[\s,\-–—:;]+|[\s,\-–—:;]+$/g, '')
+    .trim();
+
+  if (!stripped) {
+    return '';
+  }
+  if (capitalizeIfLower && /^[a-z]/.test(stripped)) {
+    return stripped.charAt(0).toUpperCase() + stripped.slice(1);
+  }
+  return stripped;
+}
+
+/**
+ * Produces a concise action title (<= 60 chars) and optional supporting context
+ * by removing extracted date/time/priority metadata tokens and separating secondary
+ * conversational clauses.
  *
  * @param {string} rawText
  * @param {Array<string | null>} removableTokens
- * @returns {string}
+ * @returns {{ title: string, extraContext: string | null }}
  */
-function buildCleanTitle(rawText, removableTokens) {
+function buildCleanTitleAndContext(rawText, removableTokens) {
   let working = rawText
-    .replace(/^(?:remind\s+me\s+to|action\s*item:|next\s*step:|todo:|task:|note:)\s+/i, '')
     .replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '')
     .replace(/#[a-z0-9_-]{1,24}/gi, '');
+
+  const hadConversationalLeadIn =
+    /^(?:please\s+)?(?:remind\s+me|don'?t\s+forget|i\s+have|i'?ve\s+got|i\s+need|i\s+should|we\s+have|we\s+need|meron\s+akong|may\s+|kailangan\s+kong)/i.test(
+      working.trim()
+    );
 
   for (const token of removableTokens) {
     if (token) {
@@ -349,21 +436,25 @@ function buildCleanTitle(rawText, removableTokens) {
     }
   }
 
-  working = working
-    .replace(/\(\s*\)/g, ' ')
-    .replace(/\s+/g, ' ')
-    .replace(/[\s,\-–—:;]+$/g, '')
-    .replace(/\.+$/g, '')
-    .replace(/\b(?:is\s+due|due|at|by|on|for)\s*$/i, '')
-    .replace(/^[\s,\-–—:;]+|[\s,\-–—:;]+$/g, '')
-    .trim();
+  // Split multi-clause speech (e.g., "... . tapos ...") so secondary context stays out of title
+  const rawClauses = working
+    .split(/(?:\s*\.\s+|\s*;\s*|\b(?:tapos|and\s+also)\b)/i)
+    .map((part) => polishActionPhrase(part, hadConversationalLeadIn || /^[a-z]/.test(rawText.trim())))
+    .filter((part) => part.length >= 2 && !/^(?:yung|ang|ito|doon|dun|niya|ko|mo|po|na)$/i.test(part));
+
+  const primary = rawClauses[0] || polishActionPhrase(working, hadConversationalLeadIn);
+  const remainingClauses = rawClauses.slice(1).join(' · ').trim();
 
   const fallback = rawText
     .replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '')
     .replace(/\s+/g, ' ')
     .trim();
-  const chosen = working.length >= 3 ? working : fallback;
-  return chosen.slice(0, 60);
+  const chosen = primary.length >= 2 ? primary : fallback;
+
+  return {
+    title: chosen.slice(0, 60),
+    extraContext: remainingClauses.length >= 3 ? remainingClauses.slice(0, 200) : null
+  };
 }
 
 /**
@@ -394,16 +485,18 @@ export function parseTextDeterministically(rawText, options = {}) {
   const itemType = extractItemType(trimmed);
   const tags = extractTags(trimmed, defaultTags);
 
-  const title = buildCleanTitle(trimmed, [
+  const { title, extraContext } = buildCleanTitleAndContext(trimmed, [
     dateResult.matchedText,
     timeResult.matchedText,
     priorityResult.matchedText
   ]);
 
   const collapsedRaw = trimmed.replace(/\s+/g, ' ');
-  const description = collapsedRaw.length > 60 && title.length >= 60
-    ? collapsedRaw.slice(0, 200)
-    : null;
+  const description = extraContext
+    ? extraContext
+    : collapsedRaw.length > 60 && title.length >= 60
+      ? collapsedRaw.slice(0, 200)
+      : null;
 
   const quoteSource = typeof options.verbatimQuote === 'string' && options.verbatimQuote.trim()
     ? options.verbatimQuote.trim()

@@ -28,7 +28,7 @@ html.mike-ross-cropping body {
 #mike-ross-crop-backdrop {
   position: fixed !important;
   inset: 0 !important;
-  background: rgba(15, 23, 42, 0.26) !important;
+  background: rgba(28, 25, 23, 0.24) !important;
   pointer-events: none !important;
   transition: opacity 120ms ease !important;
 }
@@ -44,7 +44,7 @@ html.mike-ross-cropping body {
   border: 2px solid #5B46E5 !important;
   outline: 1px solid rgba(255, 255, 255, 0.94) !important;
   border-radius: 6px !important;
-  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.34) !important;
+  box-shadow: 0 0 0 9999px rgba(28, 25, 23, 0.34) !important;
   pointer-events: none !important;
 }
 
@@ -58,9 +58,9 @@ html.mike-ross-cropping body {
   gap: 10px !important;
   padding: 7px 12px !important;
   border-radius: 8px !important;
-  background: #0F172A !important;
-  border: 1px solid rgba(255, 255, 255, 0.12) !important;
-  color: #F8FAFC !important;
+  background: #1C1917 !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  color: #FAF9F5 !important;
   font-size: 12.5px !important;
   font-weight: 500 !important;
   letter-spacing: -0.01em !important;

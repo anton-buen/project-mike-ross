@@ -22,6 +22,7 @@ export const STORES = Object.freeze({
  * Default `chrome.storage.local` settings contract (Section 4.2 + Phase 5 lifecycle & OAuth client IDs).
  */
 export const DEFAULT_SETTINGS = Object.freeze({
+  ui_mode: 'omnibox',
   default_priority: 'medium',
   default_tags: [],
   auto_badge: true,
@@ -102,7 +103,7 @@ export function stripTextDirective(rawUrl) {
  * - Lowercases scheme + normalized hostname (strips leading `www.`).
  * - Normalizes trailing slashes on pathname (`"/syllabus/"` -> `"/syllabus"`).
  * - Strips WICG `:~:text=...` directives AND plain `#section` anchor hashes so opening a
- *   page via `"View on page ↗"` or jumping to an in-page heading still matches `"On This Page"`.
+ *   page via `"View on page"` or jumping to an in-page heading still matches `"On This Page"`.
  * - Preserves SPA route hashes containing `'/'` (e.g., Gmail `#inbox/<id>` or `#/board/12`).
  *
  * @param {string | null | undefined} rawUrl
@@ -857,6 +858,7 @@ export async function buildSanitizedExportPayload() {
   ]);
 
   const sanitizedSettings = {
+    ui_mode: rawSettings.ui_mode === 'classic' ? 'classic' : 'omnibox',
     default_priority: rawSettings.default_priority,
     default_tags: rawSettings.default_tags,
     auto_badge: rawSettings.auto_badge,
@@ -916,7 +918,9 @@ export async function getSettings() {
   }
   const stored = await chrome.storage.local.get('settings');
   const existing = stored?.settings && typeof stored.settings === 'object' ? stored.settings : {};
-  return { ...DEFAULT_SETTINGS, ...existing };
+  const merged = { ...DEFAULT_SETTINGS, ...existing };
+  merged.ui_mode = merged.ui_mode === 'classic' ? 'classic' : 'omnibox';
+  return merged;
 }
 
 /**
@@ -928,6 +932,7 @@ export async function getSettings() {
 export async function saveSettings(updates = {}) {
   const current = await getSettings();
   const merged = { ...DEFAULT_SETTINGS, ...current, ...updates };
+  merged.ui_mode = merged.ui_mode === 'classic' ? 'classic' : 'omnibox';
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
     await chrome.storage.local.set({ settings: merged });
   }

@@ -1,13 +1,18 @@
 /**
- * Ross — Popup Controller (Scan · Add · Saved · Upcoming)
+ * Ross — Popup Controller (Quick Omnibox & Classic 4-Tab Modes)
  *
  * Implements:
- * - Scan: Batch page extraction + 3-Tier AI Router + session draft persistence
- * - Add: Persistent unified composer (`Text`, `Crop`, `Voice`) + instant preview chips + Open tasks
- * - Saved: Contextual `"On this page"` & `"Also on {domain}"` + search & Archived filter
- * - Upcoming: Grouped schedule (`Time overlaps`, `Overdue`, `Today`, `Upcoming`, `No date`, `Completed`)
- * - Sync & Privacy: Google Calendar (link & UTF-8 `.ics` + OAuth API), Todoist API v1,
- *   JSON backup export, and two-step non-blocking Delete all
+ * - Single-DOM Dual-Layout State Machine (`ui_mode: "omnibox" | "classic"`, default `"omnibox"`)
+ * - Quick Omnibox:
+ *     1. 1-tap Voice dictation with Iris Violet pulse dot & tabular `0:00` timer
+ *     2. 1-tap Webpage Region Crop with inline removable attachment thumbnail
+ *     3. Instant local saves for short commands + bounded `3.5s` conversational/Taglish
+ *        cleanup via `routeSingleCapture()` on `Enter`
+ *     4. Contextual `"Scan this page"` / `"Scan selected text"` bar unfolding inline review
+ *     5. Smart Feed (`On this page` when non-empty + unified `Upcoming` + header search)
+ * - Progressive-Disclosure Saved Task Cards (single-row collapsed state + expandable drawer
+ *   with inline edit, deep links, Google Calendar, `.ics`, Todoist API v1, and Delete)
+ * - Classic 4-Tab View (`Scan`, `Add`, `Saved`, `Upcoming`) preserved via header toggle
  */
 
 import {
@@ -44,6 +49,7 @@ import {
 import {
   extractTags,
   formatLocalDate,
+  isConversationalOrCodeSwitched,
   parseTextDeterministically
 } from './utils/deterministic_parser.js';
 import {
@@ -52,6 +58,7 @@ import {
   getGoogleAuthStatus,
   GOOGLE_CALENDAR_ORIGINS
 } from './utils/google_calendar.js';
+import { createIconSvg } from './utils/icons.js';
 import {
   getTodoistAuthStatus,
   TODOIST_API_ORIGIN,
@@ -63,18 +70,30 @@ const SCAN_SESSION_KEY = 'scan_session';
 const CLIP_CROP_SESSION_KEY = 'clip_crop_session';
 const VOICE_MAX_DURATION_MS = 60000;
 const VOICE_FLUSH_TIMEOUT_MS = 900;
+const AI_CLEANUP_TIMEOUT_MS = 3500;
 
 const state = {
+  uiMode: 'omnibox',
   activeTab: 'clip',
   clipMode: 'text',
   detailsOpen: false,
   detailsManuallyEdited: false,
   aiHydratedDraft: false,
+  isSubmittingItem: false,
   items: [],
   syncQueue: [],
   settings: { ...DEFAULT_SETTINGS },
 
-  // Phase 5 External Sync connection cache
+  // Progressive disclosure state for saved task cards
+  expandedItemIds: new Set(),
+  editingItemId: null,
+
+  //Omnibox search & completed group state
+  omniboxSearchOpen: false,
+  omniboxQuery: '',
+  omniboxCompletedOpen: false,
+
+  // External Sync connection cache
   googleAuthStatus: {
     connected: false,
     expired: false,
@@ -94,22 +113,22 @@ const state = {
   },
   syncingKeys: new Set(),
 
-  // Clip draft state
+  // Composer draft state
   draftConfidence: 1.0,
   draftTags: [],
   draftSourceQuote: null,
   draftFromVoice: false,
 
-  // Phase 4 Screenshot crop state (ephemeral RAM-only via chrome.storage.session)
+  // Screenshot crop state (ephemeral RAM-only via chrome.storage.session)
   activeCropSession: null,
   cropContext: null,
   isAnalyzingCrop: false,
 
-  // Phase 4 Voice capture state
+  // Voice capture state
   isRecordingVoice: false,
   isFlushingVoice: false,
 
-  // Active browser tab context (shared by Scan Page, Clip link-to-page, and Recall)
+  // Active browser tab context
   tabInfo: {
     tabId: null,
     url: null,
@@ -127,10 +146,10 @@ const state = {
   scanSourceDomain: null,
   interruptedPayload: null,
 
-  // Recall & Briefing state
+  // Classic Recall & Briefing state
   recallQuery: '',
   recallFilter: 'all',
-  briefingCompletedOpen: true
+  briefingCompletedOpen: false
 };
 
 /** Active AbortController for cancelling an in-flight Scan Page request. */
@@ -139,7 +158,7 @@ let activeScanAbort = null;
 /** Active AbortController for cancelling an in-flight Screenshot Vision AI request. */
 let activeCropAbort = null;
 
-/** Active Web Speech API controller state (Safeguard #4). */
+/** Active Web Speech API controller state. */
 let activeRecognition = null;
 let voiceAutoStopTimer = null;
 let voiceTickerInterval = null;
@@ -149,8 +168,16 @@ let voiceFinalText = '';
 let voiceInterimText = '';
 
 const dom = {
+  // Header & Mode controls
+  omniboxSearchToggle: document.getElementById('omnibox-search-toggle'),
+  toggleUiMode: document.getElementById('toggle-ui-mode'),
   settingsToggle: document.getElementById('settings-toggle'),
   settingsPanel: document.getElementById('settings-panel'),
+  settingUiMode: document.getElementById('setting-ui-mode'),
+  shortcutsSummary: document.getElementById('shortcuts-summary'),
+  openShortcutsBtn: document.getElementById('open-shortcuts-btn'),
+
+  // Preferences controls
   settingDefaultPriority: document.getElementById('setting-default-priority'),
   settingAutoBadge: document.getElementById('setting-auto-badge'),
   aiStatusBadge: document.getElementById('ai-status-badge'),
@@ -165,7 +192,7 @@ const dom = {
   saveByokBtn: document.getElementById('save-byok-btn'),
   byokFeedback: document.getElementById('byok-feedback'),
 
-  // Phase 5 Preferences: Google Calendar, Todoist, Lifecycle, Export & Wipe
+  // Sync & Data Preferences
   googleStatusBadge: document.getElementById('google-status-badge'),
   toggleGoogleConfigBtn: document.getElementById('toggle-google-config-btn'),
   googleConfigFields: document.getElementById('google-config-fields'),
@@ -198,13 +225,29 @@ const dom = {
   confirmWipeBtn: document.getElementById('confirm-wipe-btn'),
   settingsDataFeedback: document.getElementById('settings-data-feedback'),
 
+  // Classic Tabs & Panels
+  classicTopNav: document.getElementById('classic-top-nav'),
   tabButtons: Array.from(document.querySelectorAll('.capsule-tab[data-tab]')),
-  tabPanels: Array.from(document.querySelectorAll('.tab-panel[data-panel]')),
+  panelScan: document.getElementById('panel-scan'),
+  panelClip: document.getElementById('panel-clip'),
+  panelRecall: document.getElementById('panel-recall'),
+  panelBriefing: document.getElementById('panel-briefing'),
   scanDraftBadge: document.getElementById('scan-draft-badge'),
   recallCount: document.getElementById('recall-count'),
   briefingCount: document.getElementById('briefing-count'),
 
-  // Scan Page elements
+  // Omnibox Search, Scan Bar & Unified Feed
+  omniboxSearchBar: document.getElementById('omnibox-search-bar'),
+  omniboxSearchInput: document.getElementById('omnibox-search-input'),
+  omniboxSearchClear: document.getElementById('omnibox-search-clear'),
+  omniboxScanBar: document.getElementById('omnibox-scan-bar'),
+  omniboxScanBtn: document.getElementById('omnibox-scan-btn'),
+  omniboxScanLabel: document.getElementById('omnibox-scan-label'),
+  omniboxScanMeta: document.getElementById('omnibox-scan-meta'),
+  omniboxFeed: document.getElementById('omnibox-feed'),
+  omniboxItemsList: document.getElementById('omnibox-items-list'),
+
+  // Scan Page elements (shared Single-DOM)
   scanResumeBanner: document.getElementById('scan-resume-banner'),
   resumeSub: document.getElementById('resume-sub'),
   resumeScanBtn: document.getElementById('resume-scan-btn'),
@@ -229,7 +272,11 @@ const dom = {
   scanDraftsList: document.getElementById('scan-drafts-list'),
   saveSelectedBtn: document.getElementById('save-selected-btn'),
 
-  // Clip elements
+  // Composer elements (shared Single-DOM #item-form)
+  omniboxMicBtn: document.getElementById('omnibox-mic-btn'),
+  omniboxVoicePill: document.getElementById('omnibox-voice-pill'),
+  omniboxVoiceTimer: document.getElementById('omnibox-voice-timer'),
+  omniboxCropBtn: document.getElementById('omnibox-crop-btn'),
   clipModeStrip: document.getElementById('clip-mode-strip'),
   clipModeButtons: Array.from(document.querySelectorAll('.mode-pill[data-clip-mode]')),
   screenshotModeBox: document.getElementById('screenshot-mode-box'),
@@ -260,6 +307,7 @@ const dom = {
   toggleDetailsLabel: document.getElementById('toggle-details-label'),
   smartFillBtn: document.getElementById('smart-fill-btn'),
   clearDraftBtn: document.getElementById('clear-draft-btn'),
+  saveItemBtn: document.getElementById('save-item-btn'),
   detailsDrawer: document.getElementById('details-drawer'),
   fieldTitle: document.getElementById('field-title'),
   fieldType: document.getElementById('field-type'),
@@ -275,7 +323,7 @@ const dom = {
   clipSavedSummary: document.getElementById('clip-saved-summary'),
   clipItemsList: document.getElementById('clip-items-list'),
 
-  // Recall & Briefing elements
+  // Classic Recall & Briefing elements
   recallSearchInput: document.getElementById('recall-search-input'),
   recallFilterStrip: document.getElementById('recall-filter-strip'),
   recallFilterButtons: Array.from(document.querySelectorAll('.filter-pill[data-recall-filter]')),
@@ -288,12 +336,11 @@ const dom = {
 };
 
 /* ==========================================================================
-   CROSS-CONTEXT BADGE SYNC & HELPERS
+   SHARED HELPERS & FORMATTING
    ========================================================================== */
 
 /**
- * Notifies `background.js` to re-evaluate toolbar badges immediately after any
- * IndexedDB item mutation or `auto_badge` preference change.
+ * Notifies `background.js` to refresh per-tab toolbar badges after item mutations.
  */
 function notifyBadgesChanged() {
   try {
@@ -303,6 +350,17 @@ function notifyBadgesChanged() {
   } catch {
     // Ignore if service worker is restarting
   }
+}
+
+/**
+ * Focuses the primary textarea reliably after initial layout paint.
+ */
+function focusPrimaryComposerInput() {
+  requestAnimationFrame(() => {
+    if (!dom.quickCaptureInput.hidden) {
+      dom.quickCaptureInput.focus();
+    }
+  });
 }
 
 /**
@@ -320,8 +378,8 @@ function parseLocalISODate(isoDate) {
 }
 
 /**
- * Formats a `"YYYY-MM-DD"` date + optional `"HH:MM"` time into human-centric copy
- * (`"Tomorrow · 5:00 PM"`, `"Today"`, `"Fri, Jan 2 · 9:30 AM"`), strictly in local time.
+ * Formats a `"YYYY-MM-DD"` date + optional `"HH:MM"` time into calm, human-centric
+ * copy (`"Today, 10:00 PM"`, `"Tomorrow, 5:00 PM"`, `"Fri, Jan 2, 9:30 AM"`).
  *
  * @param {string | null} dueDate
  * @param {string | null} dueTime
@@ -336,7 +394,10 @@ function formatNaturalSchedule(dueDate, dueTime) {
   const now = new Date();
   const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   let dateLabel = null;
-  const isOverdue = isItemOverdueLocal({ status: 'open', due_date: dueDate, due_time: dueTime }, now);
+  const isOverdue = isItemOverdueLocal(
+    { status: 'open', due_date: dueDate, due_time: dueTime },
+    now
+  );
 
   if (dueDate) {
     const targetDate = parseLocalISODate(dueDate);
@@ -368,9 +429,7 @@ function formatNaturalSchedule(dueDate, dueTime) {
   }
 
   const combined =
-    dateLabel && timeLabel
-      ? `${dateLabel} · ${timeLabel}`
-      : dateLabel || timeLabel;
+    dateLabel && timeLabel ? `${dateLabel}, ${timeLabel}` : dateLabel || timeLabel;
 
   return { label: combined, isOverdue };
 }
@@ -410,29 +469,27 @@ function parseSubtasksText(rawText) {
 }
 
 /**
- * Safely opens a verified `http:` / `https:` deep link in a new foreground tab so
- * Chrome always triggers native WICG Text-Fragment scroll and highlight.
+ * Opens a verified `http:` / `https:` URL in a new foreground tab.
  *
- * @param {string | null | undefined} deepLink
+ * @param {string | null | undefined} targetUrl
  */
-function openVerifiedDeepLink(deepLink) {
-  if (typeof deepLink !== 'string' || !deepLink.trim()) {
+function openVerifiedDeepLink(targetUrl) {
+  if (typeof targetUrl !== 'string' || !targetUrl.trim()) {
     return;
   }
   try {
-    const parsed = new URL(deepLink.trim());
+    const parsed = new URL(targetUrl.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return;
     }
     chrome.tabs.create({ url: parsed.toString(), active: true });
   } catch {
-    // Ignore invalid URLs safely
+    // Ignore malformed URLs safely
   }
 }
 
 /**
- * Triggers a clean browser file download from a `Blob` and revokes the Object URL
- * shortly afterward so zero memory is leaked.
+ * Triggers a clean browser file download from a `Blob` and revokes the Object URL.
  *
  * @param {Blob} blob
  * @param {string} filename
@@ -459,13 +516,161 @@ function triggerBlobDownload(blob, filename) {
  */
 function downloadItemAsICS(item) {
   const icsString = buildICSFileContent(item);
-  const slug = String(item?.title || 'event')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 36) || 'event';
+  const slug =
+    String(item?.title || 'event')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 36) || 'event';
   const blob = new Blob([icsString], { type: 'text/calendar;charset=utf-8' });
   triggerBlobDownload(blob, `ross-${slug}.ics`);
+}
+
+/**
+ * Appends a text label and an inline monochrome `<svg>` icon to an action button or chip.
+ *
+ * @param {HTMLElement} container
+ * @param {string} label
+ * @param {Parameters<typeof createIconSvg>[0]} [iconName]
+ * @param {'before' | 'after'} [iconPosition]
+ */
+function setLabelWithOptionalIcon(container, label, iconName, iconPosition = 'after') {
+  container.replaceChildren();
+  const span = document.createElement('span');
+  span.textContent = label;
+  if (!iconName) {
+    container.appendChild(span);
+    return;
+  }
+  const icon = createIconSvg(iconName, 16);
+  if (iconPosition === 'before') {
+    container.append(icon, span);
+  } else {
+    container.append(span, icon);
+  }
+}
+
+/* ==========================================================================
+   SINGLE-DOM DUAL-LAYOUT STATE MACHINE (`ui_mode: "omnibox" | "classic"`)
+   ========================================================================== */
+
+/**
+ * Safeguard #2: Synchronizes Single-DOM panel visibility across Quick Omnibox and
+ * Classic 4-Tab modes so `#scan-progress-card` and `#scan-review-section` are never
+ * trapped inside a hidden Classic panel when running in Omnibox mode, and switching
+ * modes mid-draft or mid-scan preserves live DOM state cleanly.
+ */
+function syncLayoutVisibility() {
+  const isOmnibox = state.uiMode !== 'classic';
+  document.body.dataset.uiMode = isOmnibox ? 'omnibox' : 'classic';
+  dom.settingUiMode.value = isOmnibox ? 'omnibox' : 'classic';
+
+  const modeToggleLabel = isOmnibox
+    ? 'Switch to Classic 4-tab view'
+    : 'Switch to Quick Omnibox view';
+  dom.toggleUiMode.setAttribute('aria-label', modeToggleLabel);
+  dom.toggleUiMode.title = modeToggleLabel;
+
+  const hasCrop = Boolean(state.activeCropSession?.croppedDataUrl);
+
+  if (isOmnibox) {
+    dom.panelClip.hidden = false;
+
+    const hasInlineScanContent = Boolean(
+      state.isScanning ||
+        state.scanDrafts.length > 0 ||
+        state.interruptedPayload ||
+        !dom.scanFeedback.hidden
+    );
+    dom.panelScan.hidden = !hasInlineScanContent;
+    dom.panelRecall.hidden = true;
+    dom.panelBriefing.hidden = true;
+    dom.omniboxFeed.hidden = false;
+    dom.omniboxSearchBar.hidden = !state.omniboxSearchOpen;
+    dom.omniboxSearchToggle.setAttribute('aria-expanded', String(state.omniboxSearchOpen));
+
+    dom.screenshotModeBox.hidden = !hasCrop;
+    dom.cropPreviewCard.hidden = !hasCrop;
+    dom.quickCaptureInput.hidden = false;
+    dom.quickCaptureInput.placeholder = state.isRecordingVoice
+      ? 'Listening — speak naturally...'
+      : hasCrop
+        ? 'Edit extracted task or press Enter to save...'
+        : 'Write, paste, or dictate a task...';
+  } else {
+    for (const btn of dom.tabButtons) {
+      const isTarget = btn.dataset.tab === state.activeTab;
+      btn.classList.toggle('is-active', isTarget);
+      btn.setAttribute('aria-selected', String(isTarget));
+    }
+
+    dom.panelScan.hidden = state.activeTab !== 'scan';
+    dom.panelClip.hidden = state.activeTab !== 'clip';
+    dom.panelRecall.hidden = state.activeTab !== 'recall';
+    dom.panelBriefing.hidden = state.activeTab !== 'briefing';
+    dom.omniboxFeed.hidden = true;
+    dom.omniboxSearchBar.hidden = true;
+
+    dom.screenshotModeBox.hidden = state.clipMode !== 'screenshot';
+    dom.cropEmptyBar.hidden = hasCrop;
+    dom.cropPreviewCard.hidden = !hasCrop;
+    dom.voiceModeBox.hidden = state.clipMode !== 'voice';
+
+    if (state.clipMode === 'screenshot') {
+      dom.quickCaptureInput.hidden = !hasCrop;
+      dom.quickCaptureInput.placeholder = hasCrop
+        ? 'Edit extracted task or type a title...'
+        : 'Add a task or deadline...';
+    } else if (state.clipMode === 'voice') {
+      dom.quickCaptureInput.hidden = false;
+      dom.quickCaptureInput.placeholder = 'Live transcript appears here — edit anytime...';
+    } else {
+      dom.quickCaptureInput.hidden = false;
+      dom.quickCaptureInput.placeholder = 'Add a task or deadline...';
+    }
+  }
+}
+
+/**
+ * Switches between `"omnibox"` and `"classic"` modes without resetting `#item-form`,
+ * active voice transcripts, cropped snippets, or scanned page drafts.
+ *
+ * @param {'omnibox' | 'classic'} nextMode
+ * @param {{ persist?: boolean }} [options]
+ */
+async function setUiMode(nextMode, { persist = true } = {}) {
+  const normalized = nextMode === 'classic' ? 'classic' : 'omnibox';
+  const prevMode = state.uiMode;
+  state.uiMode = normalized;
+
+  if (normalized === 'classic' && prevMode !== 'classic') {
+    // Preserve active scan or active multimodal capture cleanly when entering Classic view
+    if (state.isScanning || state.scanDrafts.length > 0 || state.interruptedPayload) {
+      state.activeTab = 'scan';
+    } else if (state.activeCropSession?.croppedDataUrl) {
+      state.activeTab = 'clip';
+      state.clipMode = 'screenshot';
+    } else if (state.isRecordingVoice) {
+      state.activeTab = 'clip';
+      state.clipMode = 'voice';
+    } else {
+      state.activeTab = 'clip';
+    }
+    syncClassicModePills();
+  }
+
+  syncLayoutVisibility();
+  renderScanHeroState();
+  renderVoiceModeUI();
+  renderDraftPreviewChips();
+
+  if (persist) {
+    state.settings = await saveSettings({ ui_mode: normalized });
+  }
+
+  if (normalized === 'omnibox') {
+    focusPrimaryComposerInput();
+  }
 }
 
 /* ==========================================================================
@@ -541,8 +746,35 @@ async function writeCropSession(payload) {
 }
 
 /* ==========================================================================
-   PREFERENCES & SAFEGUARD #2 BYOK PERMISSION FLOW
+   PREFERENCES, KEYBOARD SHORTCUTS & BYOK PERMISSIONS
    ========================================================================== */
+
+/**
+ * Reads active shortcut bindings from `chrome.commands.getAll()` for Preferences display.
+ */
+async function refreshShortcutsUI() {
+  if (typeof chrome === 'undefined' || !chrome.commands?.getAll) {
+    return;
+  }
+  try {
+    const commands = await chrome.commands.getAll();
+    const openCmd = commands.find((c) => c.name === '_execute_action');
+    const cropCmd = commands.find((c) => c.name === 'quick-crop');
+    const openKey = openCmd?.shortcut || 'Unassigned';
+    const cropKey = cropCmd?.shortcut || 'Unassigned';
+    dom.shortcutsSummary.textContent = `${openKey} open · ${cropKey} crop`;
+  } catch {
+    // Keep default fallback label if commands API is unavailable
+  }
+}
+
+function handleOpenShortcutsPage() {
+  try {
+    chrome.tabs.create({ url: 'chrome://extensions/shortcuts', active: true });
+  } catch {
+    // Ignore if blocked by environment
+  }
+}
 
 let byokFeedbackTimer = null;
 function showByokFeedback(message, isError = false) {
@@ -668,7 +900,7 @@ function handleGrantBYOKClick() {
 }
 
 /* --------------------------------------------------------------------------
-   PHASE 5: CONNECTED ACCOUNTS, JSON EXPORT & TWO-STEP WIPE IN PREFERENCES
+   CONNECTED ACCOUNTS, JSON EXPORT & TWO-STEP WIPE IN PREFERENCES
    -------------------------------------------------------------------------- */
 
 function showTransientFeedback(el, message, isError = false) {
@@ -694,7 +926,6 @@ async function refreshSyncAccountsUI() {
   state.googleAuthStatus = googleStatus;
   state.todoistAuthStatus = todoistStatus;
 
-  // Google Calendar UI
   dom.googleClientIdGroup.hidden = googleStatus.manifestConfigured;
   if (googleStatus.redirectUrl && !googleStatus.manifestConfigured) {
     dom.googleRedirectHint.textContent = `Authorized redirect URI: ${googleStatus.redirectUrl}`;
@@ -728,7 +959,6 @@ async function refreshSyncAccountsUI() {
     dom.disconnectGoogleBtn.hidden = true;
   }
 
-  // Todoist UI
   if (todoistStatus.redirectUrl) {
     dom.todoistRedirectHint.textContent = `OAuth redirect URI: ${todoistStatus.redirectUrl}`;
   } else {
@@ -753,11 +983,6 @@ async function refreshSyncAccountsUI() {
   }
 }
 
-/**
- * Safeguard #1: Synchronously persists `google_client_id` and requests Google host
- * permissions in the exact click tick (zero prior `await`), then delegates interactive
- * OAuth to `background.js` so popup closure never interrupts sign-in.
- */
 function handleConnectGoogleClick() {
   const clientId = dom.settingGoogleClientId.value.trim();
   const manifestConfigured = state.googleAuthStatus.manifestConfigured;
@@ -765,7 +990,7 @@ function handleConnectGoogleClick() {
   if (!manifestConfigured && !clientId) {
     showTransientFeedback(
       dom.googleFeedback,
-      'Enter a Google OAuth Client ID first (or use "Calendar ↗" & ".ics" on any card with zero setup).',
+      'Enter a Google OAuth Client ID first (or use "Calendar" and ".ics" on any task with zero setup).',
       true
     );
     return;
@@ -817,10 +1042,6 @@ async function handleDisconnectGoogleClick() {
   showTransientFeedback(dom.googleFeedback, 'Disconnected Google Calendar.');
 }
 
-/**
- * Safeguard #1: Synchronously saves the masked Todoist Personal API Token and requests
- * `https://api.todoist.com/*` in the same user-gesture tick.
- */
 function handleSaveTodoistTokenClick() {
   const token = dom.settingTodoistToken.value.trim();
   if (!token) {
@@ -863,11 +1084,6 @@ function handleSaveTodoistTokenClick() {
     });
 }
 
-/**
- * Safeguard #1: Synchronously persists `todoist_client_id` and requests BOTH
- * `https://api.todoist.com/*` and `https://todoist.com/*` together before delegating
- * PKCE `launchWebAuthFlow` to `background.js`.
- */
 function handleConnectTodoistOAuthClick() {
   const clientId = dom.settingTodoistClientId.value.trim();
   if (!clientId) {
@@ -947,10 +1163,6 @@ async function handleExportJsonClick() {
   }
 }
 
-/**
- * Safeguard #4: Executes full wipe via `background.js` (`objectStore.clear()` +
- * storage clear + immediate `DEFAULT_SETTINGS` re-seed) and resets popup UI state.
- */
 async function handleConfirmWipeClick() {
   dom.confirmWipeBtn.disabled = true;
   dom.confirmWipeBtn.textContent = 'Wiping...';
@@ -969,11 +1181,13 @@ async function handleConfirmWipeClick() {
     state.scanTierLabel = '';
     state.interruptedPayload = null;
     state.syncingKeys.clear();
+    state.expandedItemIds.clear();
+    state.editingItemId = null;
 
     await clearCropSessionState();
     resetCaptureForm();
 
-    // Sync Preferences controls back to clean DEFAULT_SETTINGS
+    dom.settingUiMode.value = state.settings.ui_mode || 'omnibox';
     dom.settingDefaultPriority.value = state.settings.default_priority;
     dom.settingAutoBadge.checked = state.settings.auto_badge !== false;
     dom.settingForceOffline.checked = Boolean(state.settings.force_offline_parser);
@@ -987,7 +1201,9 @@ async function handleConfirmWipeClick() {
     dom.settingTodoistClientId.value = '';
     dom.settingAutoDeleteArchived.checked = false;
     dom.wipeConfirmBox.hidden = true;
+    dom.scanFeedback.hidden = true;
 
+    await setUiMode(state.settings.ui_mode || 'omnibox', { persist: false });
     await refreshItemsFromDB();
     renderScanHeroState();
     renderBatchReviewSection();
@@ -1015,7 +1231,7 @@ function classifyTabUrlRestriction(rawUrl) {
   if (!rawUrl) {
     return {
       restricted: true,
-      reason: 'Open a webpage first to scan it, or add a task manually in Add.'
+      reason: 'Open a webpage first to scan it, or write a task above.'
     };
   }
 
@@ -1030,7 +1246,7 @@ function classifyTabUrlRestriction(rawUrl) {
     ) {
       return {
         restricted: true,
-        reason: 'Chrome blocks extensions from reading internal browser pages. You can still add tasks in Add.'
+        reason: 'Chrome blocks extensions from reading internal browser pages.'
       };
     }
 
@@ -1040,21 +1256,25 @@ function classifyTabUrlRestriction(rawUrl) {
     ) {
       return {
         restricted: true,
-        reason: 'Chrome protects the Chrome Web Store from page scanning. Switch to any normal webpage or add a task in Add.'
+        reason: 'Chrome protects the Chrome Web Store from page scanning.'
       };
     }
 
     if (/\.pdf(?:$|\?)/i.test(parsed.pathname)) {
       return {
         restricted: true,
-        reason: 'Built-in PDF viewers cannot be scanned directly. Copy and paste text into Add instead.'
+        reason: 'Built-in PDF viewers cannot be scanned directly. Paste text into Ross instead.'
       };
     }
 
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'file:') {
+    if (
+      parsed.protocol !== 'http:' &&
+      parsed.protocol !== 'https:' &&
+      parsed.protocol !== 'file:'
+    ) {
       return {
         restricted: true,
-        reason: 'This tab type cannot be scanned directly. Add a task manually in Add.'
+        reason: 'This tab type cannot be scanned directly.'
       };
     }
 
@@ -1062,7 +1282,7 @@ function classifyTabUrlRestriction(rawUrl) {
   } catch {
     return {
       restricted: true,
-      reason: 'Unable to read this tab address. Add a task manually in Add.'
+      reason: 'Unable to read this tab address.'
     };
   }
 }
@@ -1076,15 +1296,26 @@ async function queryActiveTabContentScript(tabId, message) {
 }
 
 /**
- * Lightweight active-tab URL read (used on popup open for Recall & Clip page-linking
- * without injecting `content_script.js` until Scan Page is opened).
+ * Lightweight active-tab URL read on popup open for contextual Recall, Smart Feed
+ * `"On this page"`, and Omnibox Crop/Scan button states.
  */
 async function syncBasicActiveTabContext() {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab || typeof tab.id !== 'number') {
+      state.tabInfo = {
+        ...state.tabInfo,
+        tabId: null,
+        url: null,
+        domain: null,
+        restricted: true,
+        restrictionReason: 'Open a webpage first.'
+      };
+      renderScanHeroState();
+      renderScreenshotModeUI();
       return;
     }
+
     const check = classifyTabUrlRestriction(tab.url);
     const domain = normalizeDomain(tab.url);
     state.tabInfo = {
@@ -1103,77 +1334,58 @@ async function syncBasicActiveTabContext() {
         dom.fieldLinkPageLabel.textContent = `Link to this page (${domain})`;
       }
     }
+
+    renderScanHeroState(check.reason);
+    renderScreenshotModeUI();
   } catch {
     // Ignore tab query errors quietly
   }
 }
 
 /**
- * Full active-tab inspection when viewing `Scan Page` (also checks text selection).
+ * Non-blocking selection check on eligible webpages so the Omnibox scan bar adapts
+ * smoothly to `"Scan selected text"` when text is highlighted on the active page.
  */
-async function inspectActiveTabForScanUI() {
+async function probeActiveTabSelectionQuietly() {
+  if (state.tabInfo.restricted || typeof state.tabInfo.tabId !== 'number') {
+    return;
+  }
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab || typeof tab.id !== 'number') {
-      state.tabInfo = {
-        tabId: null,
-        url: null,
-        domain: null,
-        restricted: true,
-        hasSelection: false,
-        selectionPreview: ''
-      };
-      renderScanHeroState('Open any webpage to extract tasks and deadlines.');
-      return;
-    }
-
-    const check = classifyTabUrlRestriction(tab.url);
-    const domain = normalizeDomain(tab.url);
-
-    if (check.restricted) {
-      state.tabInfo = {
-        tabId: tab.id,
-        url: tab.url || null,
-        domain,
-        restricted: true,
-        hasSelection: false,
-        selectionPreview: ''
-      };
-      renderScanHeroState(check.reason);
-      return;
-    }
-
-    try {
-      const preview = await queryActiveTabContentScript(tab.id, {
-        type: 'GET_SELECTION_PREVIEW'
-      });
-      state.tabInfo = {
-        tabId: tab.id,
-        url: preview?.url || tab.url || null,
-        domain: normalizeDomain(preview?.domain || tab.url),
-        restricted: false,
-        hasSelection: Boolean(preview?.hasSelection),
-        selectionPreview: preview?.selectionPreview || ''
-      };
-      renderScanHeroState('');
-    } catch {
-      state.tabInfo = {
-        tabId: tab.id,
-        url: tab.url || null,
-        domain,
-        restricted: true,
-        hasSelection: false,
-        selectionPreview: ''
-      };
-      renderScanHeroState(
-        'Chrome prevented script access on this tab (such as a local file or protected viewer). Add a task in Add instead.'
-      );
-    }
+    const preview = await queryActiveTabContentScript(state.tabInfo.tabId, {
+      type: 'GET_SELECTION_PREVIEW'
+    });
+    state.tabInfo = {
+      ...state.tabInfo,
+      url: preview?.url || state.tabInfo.url,
+      domain: normalizeDomain(preview?.domain || state.tabInfo.url),
+      hasSelection: Boolean(preview?.hasSelection),
+      selectionPreview: preview?.selectionPreview || ''
+    };
+    renderScanHeroState();
   } catch {
-    renderScanHeroState('Unable to inspect the current tab.');
+    // Tab prevented script injection (e.g., restricted file viewer); mute scan cleanly
+    state.tabInfo.restricted = true;
+    renderScanHeroState('Chrome prevented script access on this tab.');
+    renderScreenshotModeUI();
   }
 }
 
+/**
+ * Full active-tab inspection when opening the Classic `Scan` tab.
+ */
+async function inspectActiveTabForScanUI() {
+  await syncBasicActiveTabContext();
+  if (!state.tabInfo.restricted) {
+    await probeActiveTabSelectionQuietly();
+  }
+}
+
+/**
+ * Synchronizes both the Omnibox contextual scan bar (`#omnibox-scan-btn`) AND
+ * the Classic `Scan` hero card (`#scan-launch-card`).
+ *
+ * @param {string} [restrictionReason]
+ */
 function renderScanHeroState(restrictionReason = '') {
   dom.scanResumeBanner.hidden = !state.interruptedPayload || state.isScanning;
   if (state.interruptedPayload?.domain) {
@@ -1183,16 +1395,39 @@ function renderScanHeroState(restrictionReason = '') {
   dom.scanProgressCard.hidden = !state.isScanning;
   dom.scanLaunchCard.hidden = state.isScanning;
 
+  // 1. Update Omnibox contextual scan bar
+  if (state.isScanning) {
+    dom.omniboxScanBtn.disabled = true;
+    dom.omniboxScanLabel.textContent = 'Scanning page...';
+    dom.omniboxScanMeta.textContent = state.tabInfo.domain || '';
+  } else if (state.tabInfo.restricted) {
+    dom.omniboxScanBtn.disabled = true;
+    dom.omniboxScanLabel.textContent = 'Page scan unavailable on this tab';
+    dom.omniboxScanMeta.textContent = '';
+  } else if (state.tabInfo.hasSelection) {
+    dom.omniboxScanBtn.disabled = false;
+    dom.omniboxScanLabel.textContent = 'Scan selected text';
+    dom.omniboxScanMeta.textContent = state.tabInfo.domain || 'Highlighted text';
+  } else {
+    dom.omniboxScanBtn.disabled = false;
+    dom.omniboxScanLabel.textContent =
+      state.scanDrafts.length > 0 ? 'Scan this page again' : 'Scan this page';
+    dom.omniboxScanMeta.textContent = state.tabInfo.domain || '';
+  }
+
+  // 2. Update Classic Scan launch hero card
   if (state.tabInfo.restricted) {
     dom.scanContextPill.textContent = 'Protected tab';
     dom.scanContextPill.className = 'status-pill status-pill-muted';
     dom.scanHeading.textContent = "Can't scan this tab";
     dom.scanCopy.textContent =
       restrictionReason ||
+      state.tabInfo.restrictionReason ||
       'Chrome blocks scanning on internal browser pages. You can still add tasks manually.';
     dom.scanPageBtn.textContent = 'Unavailable on this tab';
     dom.scanPageBtn.disabled = true;
     dom.jumpToClipBtn.hidden = false;
+    syncLayoutVisibility();
     return;
   }
 
@@ -1213,6 +1448,8 @@ function renderScanHeroState(restrictionReason = '') {
       'Pull tasks, dates, and meetings from this page with links back to the exact line.';
     dom.scanPageBtn.textContent = 'Scan this page';
   }
+
+  syncLayoutVisibility();
 }
 
 /* ==========================================================================
@@ -1227,21 +1464,16 @@ function showScanFeedback(message, isError = false) {
   dom.scanFeedback.textContent = message;
   dom.scanFeedback.classList.toggle('is-error', isError);
   dom.scanFeedback.hidden = false;
+  syncLayoutVisibility();
 
   if (!isError) {
     scanFeedbackTimer = setTimeout(() => {
       dom.scanFeedback.hidden = true;
+      syncLayoutVisibility();
     }, 3200);
   }
 }
 
-/**
- * Evaluates Conflict Radar for a single scanned draft against all saved open items
- * in `MikeRossDB` PLUS other currently selected drafts in the batch.
- *
- * @param {Record<string, any>} draft
- * @returns {ReturnType<typeof evaluateCandidateConflicts>}
- */
 function evaluateBatchDraftConflicts(draft) {
   const openSaved = state.items.filter((item) => item.status === 'open');
   const selectedSiblings = state.scanDrafts
@@ -1326,8 +1558,8 @@ async function executeBatchScanWithPayload(extractedPayload) {
       activeScanAbort = null;
     }
     state.isScanning = false;
-    renderScanHeroState();
     renderBatchReviewSection();
+    renderScanHeroState();
   }
 }
 
@@ -1357,9 +1589,7 @@ async function handleScanPageClick() {
       });
     } catch {
       state.tabInfo.restricted = true;
-      renderScanHeroState(
-        'Chrome blocked reading this tab (for example, an internal viewer or restricted page). Add a task in Add instead.'
-      );
+      renderScanHeroState('Chrome blocked reading this tab.');
       return;
     }
 
@@ -1375,8 +1605,8 @@ async function handleScanPageClick() {
 }
 
 /**
- * Renders the summary chips & Conflict Radar badges inside a Batch Review draft card
- * without touching its open inline edit drawer (preserving cursor focus while typing).
+ * Renders the summary chips & Conflict Radar notices inside a Batch Review draft card
+ * using monochrome inline SVGs (`0` Unicode dingbats/arrows).
  *
  * @param {HTMLElement} summaryContainer
  * @param {Record<string, any>} draft
@@ -1387,7 +1617,10 @@ function populateDraftSummaryDOM(summaryContainer, draft) {
   const conflictReport = evaluateBatchDraftConflicts(draft);
   const parentCard = summaryContainer.closest('.item-card');
   if (parentCard) {
-    parentCard.classList.toggle('has-conflict', conflictReport.hasScheduleConflict && draft.selected);
+    parentCard.classList.toggle(
+      'has-conflict',
+      conflictReport.hasScheduleConflict && draft.selected
+    );
   }
 
   const titleEl = document.createElement('h3');
@@ -1419,7 +1652,7 @@ function populateDraftSummaryDOM(summaryContainer, draft) {
   }
 
   const metaRow = document.createElement('div');
-  metaRow.className = 'item-meta-row';
+  metaRow.className = 'item-meta-row batch-summary-meta';
 
   const schedule = formatNaturalSchedule(draft.due_date, draft.due_time);
   if (schedule.label) {
@@ -1459,7 +1692,6 @@ function populateDraftSummaryDOM(summaryContainer, draft) {
     }
   }
 
-  // Live Conflict Radar chips on Batch Review cards
   if (conflictReport.hasScheduleConflict && conflictReport.conflictWarning) {
     const conflictChip = document.createElement('span');
     conflictChip.className = 'meta-chip meta-chip-conflict';
@@ -1482,7 +1714,11 @@ function populateDraftSummaryDOM(summaryContainer, draft) {
     metaRow.appendChild(densityChip);
   }
 
-  if (typeof draft.confidence === 'number' && draft.confidence < 0.5 && !conflictReport.hasDuplicate) {
+  if (
+    typeof draft.confidence === 'number' &&
+    draft.confidence < 0.5 &&
+    !conflictReport.hasDuplicate
+  ) {
     const hintChip = document.createElement('span');
     hintChip.className = 'meta-chip meta-chip-review';
     hintChip.textContent = 'Double-check details';
@@ -1495,7 +1731,7 @@ function populateDraftSummaryDOM(summaryContainer, draft) {
     viewBtn.className = 'link-pill';
     viewBtn.dataset.scanAction = 'open-deeplink';
     viewBtn.dataset.draftId = draft.draft_id;
-    viewBtn.textContent = 'View on page ↗';
+    setLabelWithOptionalIcon(viewBtn, 'View on page', 'externalArrow');
     metaRow.appendChild(viewBtn);
   }
 
@@ -1516,16 +1752,17 @@ function populateDraftSummaryDOM(summaryContainer, draft) {
   editToggle.dataset.scanAction = 'toggle-edit';
   editToggle.dataset.draftId = draft.draft_id;
   editToggle.setAttribute('aria-expanded', String(Boolean(draft.editOpen)));
-  editToggle.textContent = draft.editOpen ? 'Hide details' : 'Edit details';
+  setLabelWithOptionalIcon(
+    editToggle,
+    draft.editOpen ? 'Hide details' : 'Edit',
+    'edit',
+    'before'
+  );
   metaRow.appendChild(editToggle);
 
   summaryContainer.appendChild(metaRow);
 }
 
-/**
- * Re-renders summary chips on all sibling draft cards so intra-batch conflicts
- * update live when one draft's time, type, or selection checkbox changes.
- */
 function refreshAllDraftSummariesInPlace() {
   for (const draft of state.scanDrafts) {
     const card = dom.scanDraftsList.querySelector(`.item-card[data-draft-id="${draft.draft_id}"]`);
@@ -1563,7 +1800,11 @@ function createDraftEditDrawer(draft) {
   typeLabel.textContent = 'Type';
   const typeSelect = document.createElement('select');
   typeSelect.className = 'input-control input-select';
-  for (const [val, label] of [['task', 'Task'], ['event', 'Event'], ['unknown', 'Other']]) {
+  for (const [val, label] of [
+    ['task', 'Task'],
+    ['event', 'Event'],
+    ['unknown', 'Other']
+  ]) {
     const opt = document.createElement('option');
     opt.value = val;
     opt.textContent = label;
@@ -1579,7 +1820,11 @@ function createDraftEditDrawer(draft) {
   prioLabel.textContent = 'Priority';
   const prioSelect = document.createElement('select');
   prioSelect.className = 'input-control input-select';
-  for (const [val, label] of [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']]) {
+  for (const [val, label] of [
+    ['low', 'Low'],
+    ['medium', 'Medium'],
+    ['high', 'High']
+  ]) {
     const opt = document.createElement('option');
     opt.value = val;
     opt.textContent = label;
@@ -1637,7 +1882,9 @@ function createDraftEditDrawer(draft) {
   notesInput.className = 'input-control';
   notesInput.maxLength = 200;
   notesInput.placeholder = 'Optional context or #tags';
-  const existingTagsText = Array.isArray(draft.tags) ? draft.tags.map((t) => `#${t}`).join(' ') : '';
+  const existingTagsText = Array.isArray(draft.tags)
+    ? draft.tags.map((t) => `#${t}`).join(' ')
+    : '';
   notesInput.value = [draft.description, existingTagsText].filter(Boolean).join(' ');
   notesGroup.append(notesLabel, notesInput);
 
@@ -1647,7 +1894,8 @@ function createDraftEditDrawer(draft) {
     draft.priority = prioSelect.value;
     draft.due_date = dateInput.value || null;
     draft.due_time = timeInput.value || null;
-    draft.duration_minutes = typeSelect.value === 'event' ? (draft.duration_minutes || 60) : null;
+    draft.duration_minutes =
+      typeSelect.value === 'event' ? draft.duration_minutes || 60 : null;
     draft.subtasks = parseSubtasksText(subtasksInput.value);
     draft.tags = extractTags(notesInput.value, []);
     draft.description = cleanUserNotes(notesInput.value);
@@ -1662,7 +1910,15 @@ function createDraftEditDrawer(draft) {
     persistReviewDraftsToSession();
   };
 
-  for (const el of [titleInput, typeSelect, prioSelect, dateInput, timeInput, subtasksInput, notesInput]) {
+  for (const el of [
+    titleInput,
+    typeSelect,
+    prioSelect,
+    dateInput,
+    timeInput,
+    subtasksInput,
+    notesInput
+  ]) {
     el.addEventListener('input', syncDraftEdits);
     el.addEventListener('change', syncDraftEdits);
   }
@@ -1703,6 +1959,7 @@ function renderBatchReviewSection() {
   if (!drafts.length) {
     dom.scanReviewSection.hidden = true;
     dom.scanDraftsList.replaceChildren();
+    syncLayoutVisibility();
     return;
   }
 
@@ -1738,6 +1995,7 @@ function renderBatchReviewSection() {
   }
 
   dom.scanDraftsList.appendChild(fragment);
+  syncLayoutVisibility();
 }
 
 function handleScanDraftListEvent(event) {
@@ -1795,7 +2053,12 @@ function handleScanDraftListEvent(event) {
         drawer.hidden = !draft.editOpen;
       }
       editBtn.setAttribute('aria-expanded', String(draft.editOpen));
-      editBtn.textContent = draft.editOpen ? 'Hide details' : 'Edit details';
+      setLabelWithOptionalIcon(
+        editBtn,
+        draft.editOpen ? 'Hide details' : 'Edit',
+        'edit',
+        'before'
+      );
       persistReviewDraftsToSession();
     }
   }
@@ -1834,21 +2097,34 @@ async function handleSaveSelectedClick() {
     state.scanTierLabel = '';
     await writeScanSession(null);
     await refreshItemsFromDB();
-    renderScanHeroState();
     renderBatchReviewSection();
-    showScanFeedback(
+    renderScanHeroState();
+
+    const savedMsg =
       recordsToSave.length === 1
         ? 'Saved 1 task.'
-        : `Saved ${recordsToSave.length} tasks.`
-    );
+        : `Saved ${recordsToSave.length} tasks.`;
+    if (state.uiMode === 'omnibox') {
+      showFormFeedback(savedMsg);
+    } else {
+      showScanFeedback(savedMsg);
+    }
   } catch (error) {
     showScanFeedback(error?.message || 'Unable to save selected items.', true);
   }
 }
 
 /* ==========================================================================
-   CLIP TAB (MODES: TEXT / SCREENSHOT / VOICE + LIVE CONFLICT RADAR)
+   CLASSIC TABS & MULTIMODAL COMPOSER (VOICE + CROP + CLEANUP)
    ========================================================================== */
+
+function syncClassicModePills() {
+  for (const btn of dom.clipModeButtons) {
+    const active = btn.dataset.clipMode === state.clipMode;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+}
 
 async function setActiveTab(tabName) {
   if (state.isRecordingVoice && tabName !== 'clip') {
@@ -1856,16 +2132,7 @@ async function setActiveTab(tabName) {
   }
 
   state.activeTab = tabName;
-
-  for (const btn of dom.tabButtons) {
-    const isTarget = btn.dataset.tab === tabName;
-    btn.classList.toggle('is-active', isTarget);
-    btn.setAttribute('aria-selected', String(isTarget));
-  }
-
-  for (const panel of dom.tabPanels) {
-    panel.hidden = panel.dataset.panel !== tabName;
-  }
+  syncLayoutVisibility();
 
   if (tabName === 'scan') {
     await inspectActiveTabForScanUI();
@@ -1882,12 +2149,6 @@ async function setActiveTab(tabName) {
   }
 }
 
-/**
- * Safeguard #1: Switches between `Text`, `Crop` (`screenshot`), and `Voice` inside the
- * persistent unified composer card without ever hiding the composer shell or bottom mode bar.
- *
- * @param {'text' | 'screenshot' | 'voice'} mode
- */
 async function setClipMode(mode) {
   const validMode = ['text', 'screenshot', 'voice'].includes(mode) ? mode : 'text';
   if (state.isRecordingVoice && validMode !== 'voice') {
@@ -1895,102 +2156,70 @@ async function setClipMode(mode) {
   }
 
   state.clipMode = validMode;
-
-  for (const btn of dom.clipModeButtons) {
-    const active = btn.dataset.clipMode === validMode;
-    btn.classList.toggle('is-active', active);
-    btn.setAttribute('aria-pressed', String(active));
-  }
-
-  dom.screenshotModeBox.hidden = validMode !== 'screenshot';
-  dom.voiceModeBox.hidden = validMode !== 'voice';
+  syncClassicModePills();
+  syncLayoutVisibility();
 
   if (validMode === 'screenshot') {
     await syncBasicActiveTabContext();
     renderScreenshotModeUI();
   } else if (validMode === 'voice') {
-    dom.quickCaptureInput.hidden = false;
-    dom.quickCaptureInput.placeholder = 'Live transcript appears here — edit anytime...';
     renderVoiceModeUI();
-  } else {
-    dom.quickCaptureInput.hidden = false;
-    dom.quickCaptureInput.placeholder = 'Add a task or deadline...';
   }
 }
 
 /* --------------------------------------------------------------------------
-   SCREENSHOT REGION CAPTURE (Safeguards #1, #2, #3)
+   1-TAP SCREENSHOT REGION CAPTURE & INLINE THUMBNAIL ATTACHMENT
    -------------------------------------------------------------------------- */
 
 function renderScreenshotModeUI() {
   const hasCrop = Boolean(state.activeCropSession?.croppedDataUrl);
-  dom.cropEmptyBar.hidden = hasCrop;
-  dom.cropPreviewCard.hidden = !hasCrop;
 
-  if (state.clipMode === 'screenshot') {
-    dom.quickCaptureInput.hidden = !hasCrop;
-    dom.quickCaptureInput.placeholder = hasCrop
-      ? 'Edit extracted task or type a title...'
-      : 'Add a task or deadline...';
+  if (state.tabInfo.restricted) {
+    dom.omniboxCropBtn.disabled = true;
+    dom.omniboxCropBtn.title = 'Area capture unavailable on protected browser tabs';
+    dom.cropEmptyCopy.textContent =
+      'Region capture is blocked on protected browser tabs. Switch to a normal webpage or use Text.';
+    dom.startCropBtn.disabled = true;
+  } else {
+    dom.omniboxCropBtn.disabled = false;
+    dom.omniboxCropBtn.title = 'Capture area on page (Alt+Shift+C)';
+    dom.cropEmptyCopy.textContent =
+      'Select any area on this page to pull a task or date.';
+    dom.startCropBtn.disabled = false;
   }
 
-  if (!hasCrop) {
-    if (state.tabInfo.restricted) {
-      dom.cropEmptyCopy.textContent =
-        'Region capture is blocked on protected browser tabs. Switch to a normal webpage or use Text.';
-      dom.startCropBtn.disabled = true;
-    } else {
-      dom.cropEmptyCopy.textContent =
-        'Select any area on this page to pull a task or date.';
-      dom.startCropBtn.disabled = false;
-    }
+  if (hasCrop) {
+    dom.cropPreviewCard.hidden = false;
   }
+
+  syncLayoutVisibility();
 }
 
 /**
- * Launches `crop_tool.css` + `crop_tool.js` on the active webpage and closes the popup
- * so the user can drag-select a region cleanly.
+ * Launches `crop_tool.css` + `crop_tool.js` idempotently on the active webpage via
+ * `background.js` and closes the popup so the user can drag-select immediately.
  */
 async function handleStartCropClick() {
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab || typeof tab.id !== 'number') {
-      showFormFeedback('Open a webpage first to capture a region.', true);
+    const res = await chrome.runtime.sendMessage({ type: 'LAUNCH_OR_TOGGLE_CROP' });
+    if (res?.ok && res.action === 'started') {
+      window.close();
       return;
     }
-
-    const check = classifyTabUrlRestriction(tab.url);
-    if (check.restricted) {
-      state.tabInfo.restricted = true;
-      renderScreenshotModeUI();
-      showFormFeedback(check.reason, true);
-      return;
-    }
-
-    await chrome.scripting.insertCSS({
-      target: { tabId: tab.id },
-      files: ['crop_tool.css']
-    });
-    await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: ['crop_tool.js']
-    });
-
-    window.close();
-  } catch {
     state.tabInfo.restricted = true;
     renderScreenshotModeUI();
     showFormFeedback(
-      'Chrome prevented region capture on this tab. Type your reminder below instead.',
+      state.tabInfo.restrictionReason ||
+        'Area capture is unavailable on this tab. Write your task above instead.',
       true
     );
+  } catch {
+    state.tabInfo.restricted = true;
+    renderScreenshotModeUI();
+    showFormFeedback('Area capture is unavailable on this tab.', true);
   }
 }
 
-/**
- * Wipes ephemeral screenshot bytes from both DOM memory and `chrome.storage.session`
- * (Constraint C5: zero raw image bytes persisted).
- */
 async function clearCropSessionState() {
   if (activeCropAbort) {
     activeCropAbort.abort();
@@ -2010,13 +2239,6 @@ async function clearCropSessionState() {
   renderScreenshotModeUI();
 }
 
-/**
- * Applies structured fields returned by `routeImageCapture` or `routeSingleCapture`
- * into the Clip form and triggers live preview chips + Conflict Radar.
- *
- * @param {Record<string, any>} item
- * @param {{ syncQuickInput?: boolean }} [opts]
- */
 function applyStructuredItemToClipForm(item, opts = {}) {
   if (!item) {
     return;
@@ -2043,19 +2265,16 @@ function applyStructuredItemToClipForm(item, opts = {}) {
   state.aiHydratedDraft = true;
   state.detailsManuallyEdited = false;
 
-  if ((Array.isArray(item.subtasks) && item.subtasks.length > 0) || state.draftConfidence < 0.5) {
+  if (
+    state.uiMode === 'classic' &&
+    ((Array.isArray(item.subtasks) && item.subtasks.length > 0) || state.draftConfidence < 0.5)
+  ) {
     setDetailsDrawerOpen(true);
   }
 
   renderDraftPreviewChips();
 }
 
-/**
- * Runs 3-Tier Multimodal Vision routing on `state.activeCropSession` and caches the
- * structured draft metadata in `chrome.storage.session` until the user saves or discards.
- *
- * @param {{ allowDownloadGesture: boolean }} options
- */
 async function analyzeActiveCropSession({ allowDownloadGesture = false } = {}) {
   if (!state.activeCropSession?.croppedDataUrl || state.isAnalyzingCrop) {
     return;
@@ -2104,14 +2323,13 @@ async function analyzeActiveCropSession({ allowDownloadGesture = false } = {}) {
       applyStructuredItemToClipForm(result.item, { syncQuickInput: true });
     } else {
       renderDraftPreviewChips();
-      dom.quickCaptureInput.focus();
+      focusPrimaryComposerInput();
     }
 
     if (result.fallbackNote) {
       showFormFeedback(result.fallbackNote, false);
     }
 
-    // Cache parsed state in session so reopening popup before Save restores instantly
     if (state.activeCropSession) {
       const updatedSession = {
         ...state.activeCropSession,
@@ -2129,7 +2347,7 @@ async function analyzeActiveCropSession({ allowDownloadGesture = false } = {}) {
     if (error?.name !== 'AbortError' && !abortController.signal.aborted) {
       dom.cropStatusPill.textContent = 'Manual entry';
       dom.cropStatusPill.className = 'status-pill status-pill-muted';
-      showFormFeedback('Could not analyze image — type the details below.', true);
+      showFormFeedback('Could not analyze snippet — type a title above.', true);
     }
   } finally {
     if (activeCropAbort === abortController) {
@@ -2138,11 +2356,13 @@ async function analyzeActiveCropSession({ allowDownloadGesture = false } = {}) {
     state.isAnalyzingCrop = false;
     dom.analyzeCropBtn.disabled = false;
     dom.cropDownloadTrack.hidden = true;
+    focusPrimaryComposerInput();
   }
 }
 
 /**
- * Safeguard #3: Hydrates a pending or parsed `clip_crop_session` into `Clip -> Screenshot`.
+ * Restores a pending or parsed `clip_crop_session` cleanly inside the Omnibox card
+ * (or inside `Add -> Crop` if the user prefers Classic mode).
  *
  * @param {Record<string, any>} cropSession
  */
@@ -2169,7 +2389,7 @@ async function hydrateCropSession(cropSession) {
   };
 
   dom.cropPreviewImg.src = cropSession.croppedDataUrl;
-  dom.cropSourcePill.textContent = normalizedDomain || 'Captured region';
+  dom.cropSourcePill.textContent = normalizedDomain || 'Snippet';
 
   if (canonicalUrl) {
     dom.clipLinkPageRow.hidden = false;
@@ -2179,8 +2399,12 @@ async function hydrateCropSession(cropSession) {
       : 'Link to source page';
   }
 
-  await setActiveTab('clip');
-  await setClipMode('screenshot');
+  if (state.uiMode === 'classic') {
+    await setActiveTab('clip');
+    await setClipMode('screenshot');
+  } else {
+    renderScreenshotModeUI();
+  }
 
   if (cropSession.status === 'parsed') {
     dom.cropStatusPill.textContent = cropSession.tierLabel || 'Ready';
@@ -2198,13 +2422,14 @@ async function hydrateCropSession(cropSession) {
         showFormFeedback(cropSession.fallbackNote, false);
       }
     }
+    focusPrimaryComposerInput();
   } else {
     await analyzeActiveCropSession({ allowDownloadGesture: false });
   }
 }
 
 /* --------------------------------------------------------------------------
-   VOICE CAPTURE (Safeguard #4: Pause-Tolerant + 60s Cap + Mic Helper)
+   1-TAP OMNIBOX & CLASSIC VOICE CAPTURE (`SpeechRecognition` + 60s Cap)
    -------------------------------------------------------------------------- */
 
 function getSpeechRecognitionCtor() {
@@ -2220,7 +2445,13 @@ function formatSecondsMMSS(ms) {
 
 function renderVoiceModeUI() {
   const SpeechCtor = getSpeechRecognitionCtor();
+
   if (!SpeechCtor) {
+    dom.omniboxMicBtn.disabled = true;
+    dom.omniboxMicBtn.setAttribute('aria-pressed', 'false');
+    dom.omniboxMicBtn.title = 'Voice dictation unsupported in this browser';
+    dom.omniboxVoicePill.hidden = true;
+
     dom.voiceRecordBtn.disabled = true;
     dom.voiceRecordBtn.textContent = 'Unavailable';
     dom.voiceRecordBtn.classList.remove('btn-recording');
@@ -2230,15 +2461,29 @@ function renderVoiceModeUI() {
     return;
   }
 
+  dom.omniboxMicBtn.disabled = state.isFlushingVoice;
   dom.voiceRecordBtn.disabled = state.isFlushingVoice;
 
   if (state.isRecordingVoice) {
+    dom.omniboxMicBtn.setAttribute('aria-pressed', 'true');
+    dom.omniboxMicBtn.setAttribute('aria-label', 'Stop dictation');
+    dom.omniboxMicBtn.title = 'Stop dictation';
+    dom.omniboxVoicePill.hidden = false;
+
     dom.voiceRecordBtn.textContent = 'Stop';
     dom.voiceRecordBtn.classList.remove('btn-primary');
     dom.voiceRecordBtn.classList.add('btn-recording');
     dom.voiceDot.classList.add('is-recording');
     dom.voiceTimerTrack.hidden = false;
   } else {
+    dom.omniboxMicBtn.setAttribute('aria-pressed', 'false');
+    dom.omniboxMicBtn.setAttribute('aria-label', 'Dictate task');
+    dom.omniboxMicBtn.title = 'Dictate with microphone';
+    dom.omniboxVoicePill.hidden = !state.isFlushingVoice;
+    if (state.isFlushingVoice) {
+      dom.omniboxVoiceTimer.textContent = 'Finishing...';
+    }
+
     dom.voiceRecordBtn.textContent = 'Record';
     dom.voiceRecordBtn.classList.remove('btn-recording');
     dom.voiceRecordBtn.classList.add('btn-primary');
@@ -2251,6 +2496,8 @@ function renderVoiceModeUI() {
         : 'Click Record and speak naturally';
     }
   }
+
+  syncLayoutVisibility();
 }
 
 function openMicPermissionHelperTab() {
@@ -2261,6 +2508,46 @@ function openMicPermissionHelperTab() {
     });
   } catch {
     // Ignore tab open errors safely
+  }
+}
+
+/**
+ * Runs `routeSingleCapture()` with a hard `timeoutMs` ceiling (`3.5s`) so conversational
+ * or Taglish cleanup never stalls saving if AI is slow or offline.
+ *
+ * @param {string} rawText
+ * @param {number} [timeoutMs]
+ * @returns {Promise<{ item: Record<string, any> | null, tierLabel: string, timedOut: boolean }>}
+ */
+async function routeSingleCaptureWithTimeout(rawText, timeoutMs = AI_CLEANUP_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    const result = await routeSingleCapture(rawText, {
+      settings: state.settings,
+      signal: controller.signal,
+      allowDownloadGesture: false
+    });
+    return {
+      item: result.item || null,
+      tierLabel: result.tierLabel || 'Local parser',
+      timedOut: false
+    };
+  } catch {
+    const fallback = parseTextDeterministically(rawText, {
+      defaultPriority: state.settings?.default_priority || 'medium',
+      defaultTags: state.settings?.default_tags || []
+    });
+    return {
+      item: fallback,
+      tierLabel: 'Local parser',
+      timedOut: true
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -2275,7 +2562,6 @@ async function startVoiceRecording() {
     return;
   }
 
-  // Pre-check microphone permission: Chrome extension popups cannot render native mic prompts.
   if (navigator.permissions?.query) {
     try {
       const permStatus = await navigator.permissions.query({
@@ -2283,11 +2569,14 @@ async function startVoiceRecording() {
       });
       if (permStatus.state === 'prompt' || permStatus.state === 'denied') {
         openMicPermissionHelperTab();
-        showFormFeedback('Allow microphone access in the opened tab, then tap Record.', false);
+        showFormFeedback(
+          'Allow microphone access in the opened tab, then tap the microphone again.',
+          false
+        );
         return;
       }
     } catch {
-      // Proceed to SpeechRecognition if Permissions API does not support 'microphone'
+      // Proceed to SpeechRecognition if Permissions API does not expose 'microphone'
     }
   }
 
@@ -2305,8 +2594,10 @@ async function startVoiceRecording() {
   state.draftFromVoice = true;
   dom.formFeedback.hidden = true;
 
+  dom.omniboxVoiceTimer.textContent = '0:00';
   dom.voiceStatusText.textContent = 'Listening · 0:00 / 1:00';
   renderVoiceModeUI();
+  focusPrimaryComposerInput();
 
   recognition.onresult = (event) => {
     let newlyFinalized = '';
@@ -2332,7 +2623,7 @@ async function startVoiceRecording() {
       .join(' ')
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 300);
+      .slice(0, 500);
 
     dom.quickCaptureInput.value = combined;
     state.detailsManuallyEdited = false;
@@ -2348,25 +2639,27 @@ async function startVoiceRecording() {
 
     if (code === 'not-allowed' || code === 'service-not-allowed') {
       openMicPermissionHelperTab();
-      showFormFeedback('Allow microphone access in the opened tab, then tap Record.', true);
+      showFormFeedback(
+        'Allow microphone access in the opened tab, then tap the microphone again.',
+        true
+      );
     } else if (code === 'no-speech') {
-      showFormFeedback('No speech detected — tap Record when ready, or type below.', false);
+      showFormFeedback('No speech detected — tap the microphone when ready, or type above.', false);
     } else if (code === 'audio-capture') {
-      showFormFeedback('No microphone detected. Check your input device.', true);
+      showFormFeedback('No microphone detected. Check your audio input device.', true);
     } else if (code === 'network') {
       showFormFeedback(
-        'Live speech service is offline — any captured words are kept below for editing.',
+        'Speech service is offline — captured words are kept above for editing.',
         true
       );
     } else {
-      showFormFeedback('Voice capture paused — you can edit your note below.', true);
+      showFormFeedback('Voice dictation paused — you can edit your note above.', true);
     }
 
     stopVoiceRecording({ skipAIRefine: false });
   };
 
   recognition.onend = () => {
-    // Handled cleanly if Chrome ends recognition unexpectedly while recording
     if (activeRecognition === recognition && state.isRecordingVoice) {
       stopVoiceRecording({ skipAIRefine: false });
     }
@@ -2374,8 +2667,10 @@ async function startVoiceRecording() {
 
   voiceTickerInterval = setInterval(() => {
     const elapsed = Date.now() - voiceStartedAt;
+    const formatted = formatSecondsMMSS(elapsed);
     const pct = Math.min(100, (elapsed / VOICE_MAX_DURATION_MS) * 100);
-    dom.voiceStatusText.textContent = `Listening · ${formatSecondsMMSS(elapsed)} / 1:00`;
+    dom.omniboxVoiceTimer.textContent = formatted;
+    dom.voiceStatusText.textContent = `Listening · ${formatted} / 1:00`;
     dom.voiceTimerFill.style.width = `${pct.toFixed(1)}%`;
   }, 250);
 
@@ -2391,14 +2686,13 @@ async function startVoiceRecording() {
     activeRecognition = null;
     state.isRecordingVoice = false;
     renderVoiceModeUI();
-    showFormFeedback('Unable to start microphone. Try again or type below.', true);
+    showFormFeedback('Unable to start microphone. Try again or type above.', true);
   }
 }
 
 /**
- * Safeguard #4: Stops active `SpeechRecognition`, waits for `onend` (with a 900ms
- * safety timeout) to flush trailing interim speech, and structures the transcript
- * through `routeSingleCapture()`.
+ * Safeguard #3: Cleanly stops `SpeechRecognition`, flushes trailing interim transcript
+ * (up to `900ms`), and optionally polishes the transcript via `routeSingleCaptureWithTimeout`.
  *
  * @param {{ hitTimeCap?: boolean, skipAIRefine?: boolean }} [opts]
  */
@@ -2447,13 +2741,12 @@ async function stopVoiceRecording({ hitTimeCap = false, skipAIRefine = false } =
     });
   }
 
-  // Ensure any trailing interim words are preserved if onend fired without finalization
   const fallbackCombined = [voiceBaseText, voiceFinalText, voiceInterimText]
     .filter(Boolean)
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 300);
+    .slice(0, 500);
 
   if (fallbackCombined.length > dom.quickCaptureInput.value.trim().length) {
     dom.quickCaptureInput.value = fallbackCombined;
@@ -2461,23 +2754,21 @@ async function stopVoiceRecording({ hitTimeCap = false, skipAIRefine = false } =
   }
 
   const finalTranscript = dom.quickCaptureInput.value.trim();
-  if (!skipAIRefine && finalTranscript.length >= 4) {
-    dom.voiceStatusText.textContent = 'Structuring reminder...';
-    try {
-      const { item, tierLabel } = await routeSingleCapture(finalTranscript, {
-        settings: state.settings,
-        allowDownloadGesture: false
-      });
-      if (item) {
-        applyStructuredItemToClipForm(item, { syncQuickInput: false });
-        showFormFeedback(
-          hitTimeCap
-            ? `Reached 1:00 limit · Refined with ${tierLabel}`
-            : `Transcribed · ${tierLabel}`
-        );
-      }
-    } catch {
-      // Keep deterministic parse already populated by syncQuickCaptureDraft()
+  if (!skipAIRefine && finalTranscript.length >= 4 && !state.settings?.force_offline_parser) {
+    dom.voiceStatusText.textContent = 'Cleaning up phrasing...';
+    dom.omniboxVoiceTimer.textContent = 'Polishing...';
+    const { item, tierLabel } = await routeSingleCaptureWithTimeout(
+      finalTranscript,
+      AI_CLEANUP_TIMEOUT_MS
+    );
+    if (item) {
+      // In Omnibox mode, sync the cleaned title into the prompt for immediate Enter confirm
+      applyStructuredItemToClipForm(item, { syncQuickInput: state.uiMode === 'omnibox' });
+      showFormFeedback(
+        hitTimeCap
+          ? `Reached 1:00 limit · Cleaned with ${tierLabel}`
+          : `Dictated · ${tierLabel}`
+      );
     }
   } else if (hitTimeCap) {
     showFormFeedback('Reached 1:00 voice limit.', false);
@@ -2485,6 +2776,7 @@ async function stopVoiceRecording({ hitTimeCap = false, skipAIRefine = false } =
 
   state.isFlushingVoice = false;
   renderVoiceModeUI();
+  focusPrimaryComposerInput();
 }
 
 function setDetailsDrawerOpen(open) {
@@ -2510,11 +2802,6 @@ function showFormFeedback(message, isError = false) {
   }
 }
 
-/**
- * Updates the non-blocking inline Conflict Radar banner inside the Clip capture card.
- *
- * @param {boolean} hasAnyInput
- */
 function updateClipConflictBanner(hasAnyInput) {
   if (!hasAnyInput) {
     dom.clipConflictBanner.hidden = true;
@@ -2562,16 +2849,18 @@ function renderDraftPreviewChips() {
   const subtasksCount = parseSubtasksText(dom.fieldSubtasks.value).length;
   const hasAnyInput = Boolean(
     rawQuick ||
-    dom.fieldTitle.value.trim() ||
-    dom.fieldDueDate.value ||
-    dom.fieldDueTime.value ||
-    subtasksCount > 0 ||
-    dom.fieldNotes.value.trim() ||
-    state.activeCropSession
+      dom.fieldTitle.value.trim() ||
+      dom.fieldDueDate.value ||
+      dom.fieldDueTime.value ||
+      subtasksCount > 0 ||
+      dom.fieldNotes.value.trim() ||
+      state.activeCropSession
   );
 
   dom.clearDraftBtn.hidden = !hasAnyInput;
-  dom.smartFillBtn.hidden = rawQuick.length < 6 || state.isRecordingVoice;
+  dom.smartFillBtn.hidden =
+    state.uiMode !== 'classic' || rawQuick.length < 6 || state.isRecordingVoice;
+
   updateClipConflictBanner(
     Boolean(rawQuick || dom.fieldTitle.value.trim() || dom.fieldDueDate.value || dom.fieldDueTime.value)
   );
@@ -2685,8 +2974,6 @@ function syncQuickCaptureDraft() {
       dom.fieldNotes.value = [parsed.description, tagText].filter(Boolean).join(' ');
       state.draftConfidence = parsed.confidence;
     } else {
-      // Preserve AI-extracted schedule/subtasks when user tweaks title in quick input,
-      // updating date/time/priority only if explicitly typed in the edited phrase.
       if (parsed.due_date) {
         dom.fieldDueDate.value = parsed.due_date;
       }
@@ -2723,24 +3010,11 @@ async function handleSmartFillClick() {
     });
 
     if (item) {
-      dom.fieldTitle.value = item.title;
-      dom.fieldType.value = item.item_type;
-      dom.fieldPriority.value = item.priority;
-      dom.fieldDueDate.value = item.due_date || '';
-      dom.fieldDueTime.value = item.due_time || '';
-      dom.fieldSubtasks.value = Array.isArray(item.subtasks) ? item.subtasks.join('\n') : '';
-
-      const tagText = (item.tags || []).map((t) => `#${t}`).join(' ');
-      dom.fieldNotes.value = [item.description, tagText].filter(Boolean).join(' ');
-
-      state.draftConfidence = item.confidence;
-      state.draftTags = item.tags || [];
+      applyStructuredItemToClipForm(item, { syncQuickInput: false });
       state.detailsManuallyEdited = true;
-
       if (item.subtasks?.length > 0) {
         setDetailsDrawerOpen(true);
       }
-      renderDraftPreviewChips();
       showFormFeedback(`Refined with ${tierLabel}`);
     }
   } catch (error) {
@@ -2783,72 +3057,249 @@ function resetCaptureForm() {
   dom.clearDraftBtn.hidden = true;
   dom.formFeedback.hidden = true;
   setDetailsDrawerOpen(false);
-
-  if (state.clipMode === 'voice') {
-    renderVoiceModeUI();
-  }
+  renderVoiceModeUI();
 }
 
 /* ==========================================================================
-   SAVED CARDS, RECALL CONTEXTUAL VIEW & SINGLE-CARD BRIEFING SECTIONS
+   PROGRESSIVE-DISCLOSURE SAVED TASK CARDS & INLINE EDITING
    ========================================================================== */
 
-/**
- * Creates a crisp SVG trash icon using pure DOM nodes (`0` `innerHTML`).
- *
- * @returns {SVGSVGElement}
- */
-function createTrashIconSvg() {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('width', '14');
-  svg.setAttribute('height', '14');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.9');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-
-  const poly = document.createElementNS(ns, 'polyline');
-  poly.setAttribute('points', '3 6 5 6 21 6');
-  svg.appendChild(poly);
-
-  for (const d of [
-    'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6',
-    'M10 11v6',
-    'M14 11v6',
-    'M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2'
-  ]) {
-    const path = document.createElementNS(ns, 'path');
-    path.setAttribute('d', d);
-    svg.appendChild(path);
-  }
-  return svg;
-}
-/**
- * Finds the active `sync_queue` entry for `(itemId, service)` if present.
- *
- * @param {string} itemId
- * @param {'google' | 'todoist'} service
- * @returns {Record<string, any> | null}
- */
 function findSyncJob(itemId, service) {
-  return (
-    state.syncQueue.find((job) => job.item_id === itemId && job.service === service) || null
-  );
+  return state.syncQueue.find((job) => job.item_id === itemId && job.service === service) || null;
 }
 
+/**
+ * Builds the inline edit form shown inside an expanded saved task card when the
+ * user clicks `Edit`. Calls `stopPropagation()` so editing inputs never collapses the card.
+ *
+ * @param {Record<string, any>} item
+ * @returns {HTMLElement}
+ */
+function createSavedItemInlineEditForm(item) {
+  const wrap = document.createElement('div');
+  wrap.className = 'item-inline-edit';
+  wrap.addEventListener('click', (e) => e.stopPropagation());
+  wrap.addEventListener('keydown', (e) => e.stopPropagation());
+
+  const titleGroup = document.createElement('div');
+  titleGroup.className = 'field-group';
+  const titleLabel = document.createElement('label');
+  titleLabel.className = 'field-label';
+  titleLabel.textContent = 'Title';
+  const titleInput = document.createElement('input');
+  titleInput.type = 'text';
+  titleInput.className = 'input-control';
+  titleInput.maxLength = 60;
+  titleInput.value = item.title || '';
+  titleGroup.append(titleLabel, titleInput);
+
+  const row1 = document.createElement('div');
+  row1.className = 'field-grid-2';
+
+  const dateGroup = document.createElement('div');
+  dateGroup.className = 'field-group';
+  const dateLabel = document.createElement('label');
+  dateLabel.className = 'field-label';
+  dateLabel.textContent = 'Date';
+  const dateInput = document.createElement('input');
+  dateInput.type = 'date';
+  dateInput.className = 'input-control';
+  dateInput.value = item.due_date || '';
+  dateGroup.append(dateLabel, dateInput);
+
+  const timeGroup = document.createElement('div');
+  timeGroup.className = 'field-group';
+  const timeLabel = document.createElement('label');
+  timeLabel.className = 'field-label';
+  timeLabel.textContent = 'Time';
+  const timeInput = document.createElement('input');
+  timeInput.type = 'time';
+  timeInput.className = 'input-control';
+  timeInput.value = item.due_time || '';
+  timeGroup.append(timeLabel, timeInput);
+  row1.append(dateGroup, timeGroup);
+
+  const row2 = document.createElement('div');
+  row2.className = 'field-grid-2';
+
+  const typeGroup = document.createElement('div');
+  typeGroup.className = 'field-group';
+  const typeLabel = document.createElement('label');
+  typeLabel.className = 'field-label';
+  typeLabel.textContent = 'Type';
+  const typeSelect = document.createElement('select');
+  typeSelect.className = 'input-control input-select';
+  for (const [val, label] of [
+    ['task', 'Task'],
+    ['event', 'Event'],
+    ['unknown', 'Other']
+  ]) {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = label;
+    opt.selected = item.item_type === val;
+    typeSelect.appendChild(opt);
+  }
+  typeGroup.append(typeLabel, typeSelect);
+
+  const prioGroup = document.createElement('div');
+  prioGroup.className = 'field-group';
+  const prioLabel = document.createElement('label');
+  prioLabel.className = 'field-label';
+  prioLabel.textContent = 'Priority';
+  const prioSelect = document.createElement('select');
+  prioSelect.className = 'input-control input-select';
+  for (const [val, label] of [
+    ['low', 'Low'],
+    ['medium', 'Medium'],
+    ['high', 'High']
+  ]) {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = label;
+    opt.selected = item.priority === val;
+    prioSelect.appendChild(opt);
+  }
+  prioGroup.append(prioLabel, prioSelect);
+  row2.append(typeGroup, prioGroup);
+
+  const subtasksGroup = document.createElement('div');
+  subtasksGroup.className = 'field-group';
+  const subtasksLabel = document.createElement('label');
+  subtasksLabel.className = 'field-label';
+  subtasksLabel.textContent = 'Subtasks';
+  const subtasksInput = document.createElement('textarea');
+  subtasksInput.rows = 2;
+  subtasksInput.className = 'input-control input-subtasks';
+  subtasksInput.placeholder = 'Optional steps (one per line)';
+  subtasksInput.value = Array.isArray(item.subtasks) ? item.subtasks.join('\n') : '';
+  subtasksGroup.append(subtasksLabel, subtasksInput);
+
+  const notesGroup = document.createElement('div');
+  notesGroup.className = 'field-group';
+  const notesLabel = document.createElement('label');
+  notesLabel.className = 'field-label';
+  notesLabel.textContent = 'Notes & tags';
+  const notesInput = document.createElement('input');
+  notesInput.type = 'text';
+  notesInput.className = 'input-control';
+  notesInput.maxLength = 200;
+  notesInput.placeholder = 'Optional context or #tags';
+  const tagText = Array.isArray(item.tags) ? item.tags.map((t) => `#${t}`).join(' ') : '';
+  notesInput.value = [item.description, tagText].filter(Boolean).join(' ');
+  notesGroup.append(notesLabel, notesInput);
+
+  const actionsRow = document.createElement('div');
+  actionsRow.className = 'inline-edit-actions';
+
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'btn btn-secondary btn-xs';
+  cancelBtn.textContent = 'Cancel';
+  cancelBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.editingItemId = null;
+    renderAllViews();
+  });
+
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'btn btn-primary btn-xs';
+  saveBtn.textContent = 'Save changes';
+
+  const commitInlineSave = async () => {
+    const nextTitle = titleInput.value.trim().slice(0, 60);
+    if (!nextTitle) {
+      titleInput.focus();
+      return;
+    }
+    saveBtn.disabled = true;
+    try {
+      await updateItem(item.id, {
+        title: nextTitle,
+        due_date: dateInput.value || null,
+        due_time: timeInput.value || null,
+        item_type: typeSelect.value,
+        priority: prioSelect.value,
+        duration_minutes:
+          typeSelect.value === 'event' ? item.duration_minutes || 60 : null,
+        subtasks: parseSubtasksText(subtasksInput.value),
+        tags: extractTags(`${nextTitle} ${notesInput.value}`, []),
+        description: cleanUserNotes(notesInput.value),
+        confidence: 1.0
+      });
+      state.editingItemId = null;
+      notifyBadgesChanged();
+      await refreshItemsFromDB();
+    } catch (err) {
+      console.error('[Ross] Inline item update failed:', err);
+      saveBtn.disabled = false;
+    }
+  };
+
+  saveBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    commitInlineSave();
+  });
+
+  titleInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      commitInlineSave();
+    }
+  });
+
+  actionsRow.append(cancelBtn, saveBtn);
+  wrap.append(titleGroup, row1, row2, subtasksGroup, notesGroup, actionsRow);
+  return wrap;
+}
+
+/**
+ * Builds a progressive-disclosure saved task card:
+ * - Collapsed (default): completion checkbox, single-line title, at most one `6px`
+ *   semantic dot (overlap/overdue or high priority), and right-aligned tabular date/time.
+ * - Expanded (click or Enter/Space): description, subtasks, overlap details,
+ *   `View on page`, `Calendar`, `.ics`, `Todoist`, inline `Edit`, and `Delete`.
+ *
+ * @param {Record<string, any>} item
+ * @param {ReturnType<typeof evaluateCandidateConflicts> | null} [conflictInfo]
+ * @returns {HTMLElement}
+ */
 function createItemCardElement(item, conflictInfo = null) {
   const isDone = item.status === 'done';
   const isArchived = item.status === 'archived';
   const isInactive = isDone || isArchived;
   const hasHardConflict = Boolean(!isInactive && conflictInfo?.hasScheduleConflict);
+  const isExpanded = state.expandedItemIds.has(item.id);
+  const isEditing = isExpanded && state.editingItemId === item.id;
+  const schedule = formatNaturalSchedule(item.due_date, item.due_time);
 
   const card = document.createElement('article');
-  card.className = `item-card${isInactive ? ' is-done' : ''}${hasHardConflict ? ' has-conflict' : ''}`;
+  card.className = [
+    'item-card',
+    'item-card-progressive',
+    isInactive ? 'is-done' : '',
+    hasHardConflict ? 'has-conflict' : '',
+    isExpanded ? 'is-expanded' : ''
+  ]
+    .filter(Boolean)
+    .join(' ');
   card.dataset.itemId = item.id;
+
+  // 1. Collapsed / Header Summary Row
+  const summaryRow = document.createElement('div');
+  summaryRow.className = 'item-summary-row';
+  summaryRow.dataset.action = 'toggle-expand';
+  summaryRow.dataset.id = item.id;
+  summaryRow.setAttribute('role', 'button');
+  summaryRow.setAttribute('tabindex', '0');
+  summaryRow.setAttribute('aria-expanded', String(isExpanded));
+  summaryRow.setAttribute(
+    'aria-label',
+    `${item.title}${schedule.label ? `, ${schedule.label}` : ''} — ${
+      isExpanded ? 'Collapse details' : 'Expand details'
+    }`
+  );
 
   const checkbox = document.createElement('input');
   checkbox.type = 'checkbox';
@@ -2857,247 +3308,309 @@ function createItemCardElement(item, conflictInfo = null) {
   checkbox.dataset.action = 'toggle-status';
   checkbox.dataset.id = item.id;
   checkbox.title = isInactive ? 'Restore to open' : 'Complete';
-  checkbox.setAttribute('aria-label', `Mark "${item.title}" as ${isInactive ? 'open' : 'complete'}`);
-
-  const body = document.createElement('div');
-  body.className = 'item-body';
+  checkbox.setAttribute(
+    'aria-label',
+    `Mark "${item.title}" as ${isInactive ? 'open' : 'complete'}`
+  );
+  checkbox.addEventListener('click', (e) => e.stopPropagation());
+  checkbox.addEventListener('keydown', (e) => {
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.stopPropagation();
+    }
+  });
 
   const titleEl = document.createElement('h3');
   titleEl.className = 'item-title';
   titleEl.textContent = item.title;
-  body.appendChild(titleEl);
 
-  const cleanNotes = cleanUserNotes(item.description || '');
-  if (
-    cleanNotes &&
-    cleanNotes.toLowerCase() !== item.title.toLowerCase() &&
-    cleanNotes.toLowerCase() !== String(item.source_quote || '').toLowerCase()
-  ) {
-    const notesEl = document.createElement('p');
-    notesEl.className = 'item-notes';
-    notesEl.textContent = cleanNotes;
-    body.appendChild(notesEl);
+  const rightCluster = document.createElement('div');
+  rightCluster.className = 'item-row-right';
+
+  // At most one subtle 6px semantic CSS dot for overlap/overdue or high priority
+  if (!isInactive && (hasHardConflict || schedule.isOverdue)) {
+    const dot = document.createElement('span');
+    dot.className = 'item-signal-dot is-danger';
+    dot.title = hasHardConflict
+      ? conflictInfo?.conflictWarning || 'Time overlap'
+      : 'Overdue';
+    rightCluster.appendChild(dot);
+  } else if (!isInactive && item.priority === 'high') {
+    const dot = document.createElement('span');
+    dot.className = 'item-signal-dot is-high';
+    dot.title = 'High priority';
+    rightCluster.appendChild(dot);
   }
 
-  if (Array.isArray(item.subtasks) && item.subtasks.length > 0) {
-    const ul = document.createElement('ul');
-    ul.className = 'subtask-list';
-    for (const step of item.subtasks) {
-      const li = document.createElement('li');
-      li.textContent = step;
-      ul.appendChild(li);
-    }
-    body.appendChild(ul);
-  }
-
-  const metaRow = document.createElement('div');
-  metaRow.className = 'item-meta-row';
-
-  const schedule = formatNaturalSchedule(item.due_date, item.due_time);
   if (schedule.label) {
-    const dueChip = document.createElement('span');
-    dueChip.className =
-      schedule.isOverdue && !isInactive
-        ? 'meta-chip meta-chip-overdue'
-        : 'meta-chip meta-chip-schedule';
-    dueChip.textContent = schedule.label;
-    metaRow.appendChild(dueChip);
+    const timeEl = document.createElement('span');
+    timeEl.className = `item-row-time${
+      schedule.isOverdue && !isInactive ? ' is-overdue' : ''
+    }`;
+    timeEl.textContent = schedule.label;
+    rightCluster.appendChild(timeEl);
   }
 
-  if (isArchived) {
-    const archChip = document.createElement('span');
-    archChip.className = 'meta-chip';
-    archChip.textContent = 'Archived';
-    metaRow.appendChild(archChip);
+  summaryRow.append(checkbox, titleEl);
+  if (rightCluster.childElementCount > 0) {
+    summaryRow.appendChild(rightCluster);
   }
+  card.appendChild(summaryRow);
 
-  if (item.item_type === 'event') {
-    const eventChip = document.createElement('span');
-    eventChip.className = 'meta-chip';
-    eventChip.textContent = 'Event';
-    metaRow.appendChild(eventChip);
-  }
+  // 2. Expanded Progressive-Disclosure Drawer
+  const drawer = document.createElement('div');
+  drawer.className = 'item-detail-drawer';
+  drawer.hidden = !isExpanded;
+  drawer.addEventListener('click', (e) => {
+    // Prevent background clicks inside the open drawer from collapsing the card accidentally
+    if (!(e.target instanceof Element && e.target.closest('button[data-action]'))) {
+      e.stopPropagation();
+    }
+  });
 
-  if (item.priority === 'high') {
-    const highChip = document.createElement('span');
-    highChip.className = 'meta-chip meta-chip-high';
-    highChip.textContent = 'High';
-    metaRow.appendChild(highChip);
-  } else if (item.priority === 'low') {
-    const lowChip = document.createElement('span');
-    lowChip.className = 'meta-chip';
-    lowChip.textContent = 'Low';
-    metaRow.appendChild(lowChip);
-  }
+  if (isExpanded) {
+    const cleanNotes = cleanUserNotes(item.description || '');
+    if (
+      cleanNotes &&
+      cleanNotes.toLowerCase() !== item.title.toLowerCase() &&
+      cleanNotes.toLowerCase() !== String(item.source_quote || '').toLowerCase()
+    ) {
+      const notesEl = document.createElement('p');
+      notesEl.className = 'item-notes';
+      notesEl.textContent = cleanNotes;
+      drawer.appendChild(notesEl);
+    }
 
-  if (hasHardConflict && conflictInfo?.conflictWarning) {
-    const conflictChip = document.createElement('span');
-    conflictChip.className = 'meta-chip meta-chip-conflict';
-    conflictChip.textContent = conflictInfo.conflictWarning;
-    metaRow.appendChild(conflictChip);
-  }
+    if (Array.isArray(item.subtasks) && item.subtasks.length > 0) {
+      const ul = document.createElement('ul');
+      ul.className = 'subtask-list';
+      for (const step of item.subtasks) {
+        const li = document.createElement('li');
+        li.textContent = step;
+        ul.appendChild(li);
+      }
+      drawer.appendChild(ul);
+    }
 
-  if (Array.isArray(item.tags)) {
-    for (const tag of item.tags) {
-      const tagChip = document.createElement('span');
-      tagChip.className = 'meta-chip';
-      tagChip.textContent = `#${tag}`;
-      metaRow.appendChild(tagChip);
+    // Contextual metadata & overlap details row
+    const metaRow = document.createElement('div');
+    metaRow.className = 'item-meta-row';
+
+    if (hasHardConflict && conflictInfo?.conflictWarning) {
+      const conflictChip = document.createElement('span');
+      conflictChip.className = 'meta-chip meta-chip-conflict';
+      conflictChip.textContent = conflictInfo.conflictWarning;
+      metaRow.appendChild(conflictChip);
+    }
+
+    if (item.item_type === 'event') {
+      const eventChip = document.createElement('span');
+      eventChip.className = 'meta-chip';
+      eventChip.textContent = 'Event';
+      metaRow.appendChild(eventChip);
+    }
+
+    if (item.priority === 'high') {
+      const highChip = document.createElement('span');
+      highChip.className = 'meta-chip meta-chip-high';
+      highChip.textContent = 'High priority';
+      metaRow.appendChild(highChip);
+    } else if (item.priority === 'low') {
+      const lowChip = document.createElement('span');
+      lowChip.className = 'meta-chip';
+      lowChip.textContent = 'Low priority';
+      metaRow.appendChild(lowChip);
+    }
+
+    if (isArchived) {
+      const archChip = document.createElement('span');
+      archChip.className = 'meta-chip';
+      archChip.textContent = 'Archived';
+      metaRow.appendChild(archChip);
+    }
+
+    if (Array.isArray(item.tags)) {
+      for (const tag of item.tags) {
+        const tagChip = document.createElement('span');
+        tagChip.className = 'meta-chip';
+        tagChip.textContent = `#${tag}`;
+        metaRow.appendChild(tagChip);
+      }
+    }
+
+    if (!isInactive && typeof item.confidence === 'number' && item.confidence < 0.5) {
+      const hintChip = document.createElement('span');
+      hintChip.className = 'meta-chip meta-chip-review';
+      hintChip.textContent = 'Double-check details';
+      metaRow.appendChild(hintChip);
+    }
+
+    if (metaRow.childElementCount > 0) {
+      drawer.appendChild(metaRow);
+    }
+
+    // Action Bar (View on page, Calendar, .ics, Todoist, Edit, Restore, Delete)
+    const actionsBar = document.createElement('div');
+    actionsBar.className = 'item-actions-bar';
+
+    if (item.deep_link || item.source_url) {
+      const viewBtn = document.createElement('button');
+      viewBtn.type = 'button';
+      viewBtn.className = 'link-pill';
+      viewBtn.dataset.action = 'open-deeplink';
+      viewBtn.dataset.id = item.id;
+      viewBtn.title = item.source_domain ? `Open on ${item.source_domain}` : 'Open linked page';
+      setLabelWithOptionalIcon(
+        viewBtn,
+        item.deep_link ? 'View on page' : item.source_domain || 'Open page',
+        'externalArrow'
+      );
+      actionsBar.appendChild(viewBtn);
+    }
+
+    const googleJob = findSyncJob(item.id, 'google');
+    const todoistJob = findSyncJob(item.id, 'todoist');
+    const isSyncingGoogle = state.syncingKeys.has(`${item.id}:google`);
+    const isSyncingTodoist = state.syncingKeys.has(`${item.id}:todoist`);
+    const showCalendarTools = Boolean(item.due_date || item.item_type === 'event');
+
+    if (item.synced_to_calendar) {
+      const calDone = document.createElement('span');
+      calDone.className = 'meta-chip meta-chip-synced';
+      setLabelWithOptionalIcon(calDone, 'Calendar', 'check', 'before');
+      actionsBar.appendChild(calDone);
+    } else if (isSyncingGoogle) {
+      const calBusy = document.createElement('span');
+      calBusy.className = 'meta-chip';
+      calBusy.textContent = 'Syncing...';
+      actionsBar.appendChild(calBusy);
+    } else if (googleJob?.status === 'pending') {
+      const calQueued = document.createElement('span');
+      calQueued.className = 'meta-chip';
+      calQueued.title = googleJob.last_error || 'Will retry automatically when online';
+      calQueued.textContent = 'Calendar queued';
+      actionsBar.appendChild(calQueued);
+    } else if (googleJob?.status === 'failed' && !isInactive) {
+      const calRetry = document.createElement('button');
+      calRetry.type = 'button';
+      calRetry.className = 'link-pill sync-pill-warn';
+      calRetry.dataset.action = 'sync-google';
+      calRetry.dataset.id = item.id;
+      calRetry.title = googleJob.last_error || 'Calendar sync failed — click to retry';
+      calRetry.textContent = 'Calendar retry';
+      actionsBar.appendChild(calRetry);
+    } else if (!isInactive && showCalendarTools) {
+      const calBtn = document.createElement('button');
+      calBtn.type = 'button';
+      calBtn.className = 'link-pill link-pill-subtle';
+      calBtn.dataset.action = 'calendar-action';
+      calBtn.dataset.id = item.id;
+      calBtn.title = state.googleAuthStatus.connected
+        ? 'Push directly to Google Calendar'
+        : 'Open pre-filled event in Google Calendar';
+      if (state.googleAuthStatus.connected) {
+        calBtn.textContent = 'Calendar';
+      } else {
+        setLabelWithOptionalIcon(calBtn, 'Calendar', 'externalArrow');
+      }
+      actionsBar.appendChild(calBtn);
+    }
+
+    if (!isInactive && showCalendarTools) {
+      const icsBtn = document.createElement('button');
+      icsBtn.type = 'button';
+      icsBtn.className = 'link-pill link-pill-subtle';
+      icsBtn.dataset.action = 'download-ics';
+      icsBtn.dataset.id = item.id;
+      icsBtn.title = 'Download RFC 5545 .ics calendar file';
+      icsBtn.textContent = '.ics';
+      actionsBar.appendChild(icsBtn);
+    }
+
+    if (item.synced_to_todoist) {
+      const tdDone = document.createElement('span');
+      tdDone.className = 'meta-chip meta-chip-synced';
+      setLabelWithOptionalIcon(tdDone, 'Todoist', 'check', 'before');
+      actionsBar.appendChild(tdDone);
+    } else if (isSyncingTodoist) {
+      const tdBusy = document.createElement('span');
+      tdBusy.className = 'meta-chip';
+      tdBusy.textContent = 'Syncing...';
+      actionsBar.appendChild(tdBusy);
+    } else if (todoistJob?.status === 'pending') {
+      const tdQueued = document.createElement('span');
+      tdQueued.className = 'meta-chip';
+      tdQueued.title = todoistJob.last_error || 'Will retry automatically when online';
+      tdQueued.textContent = 'Todoist queued';
+      actionsBar.appendChild(tdQueued);
+    } else if (todoistJob?.status === 'failed' && !isInactive) {
+      const tdRetry = document.createElement('button');
+      tdRetry.type = 'button';
+      tdRetry.className = 'link-pill sync-pill-warn';
+      tdRetry.dataset.action = 'sync-todoist';
+      tdRetry.dataset.id = item.id;
+      tdRetry.title = todoistJob.last_error || 'Todoist sync failed — click to retry';
+      tdRetry.textContent = 'Todoist retry';
+      actionsBar.appendChild(tdRetry);
+    } else if (!isInactive && item.item_type !== 'event') {
+      const tdBtn = document.createElement('button');
+      tdBtn.type = 'button';
+      tdBtn.className = 'link-pill link-pill-subtle';
+      tdBtn.dataset.action = 'sync-todoist';
+      tdBtn.dataset.id = item.id;
+      tdBtn.title = state.todoistAuthStatus.connected
+        ? 'Push task to Todoist (API v1)'
+        : 'Configure Todoist in Preferences';
+      tdBtn.textContent = 'Todoist';
+      actionsBar.appendChild(tdBtn);
+    }
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'inline-edit-btn';
+    editBtn.dataset.action = 'toggle-inline-edit';
+    editBtn.dataset.id = item.id;
+    editBtn.setAttribute('aria-expanded', String(isEditing));
+    setLabelWithOptionalIcon(editBtn, isEditing ? 'Close edit' : 'Edit', 'edit', 'before');
+    actionsBar.appendChild(editBtn);
+
+    if (isArchived) {
+      const restoreBtn = document.createElement('button');
+      restoreBtn.type = 'button';
+      restoreBtn.className = 'link-pill';
+      restoreBtn.dataset.action = 'restore-item';
+      restoreBtn.dataset.id = item.id;
+      restoreBtn.textContent = 'Restore';
+      actionsBar.appendChild(restoreBtn);
+    }
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'delete-btn';
+    deleteBtn.dataset.action = 'delete-item';
+    deleteBtn.dataset.id = item.id;
+    deleteBtn.title = 'Delete task';
+    deleteBtn.setAttribute('aria-label', `Delete "${item.title}"`);
+    setLabelWithOptionalIcon(deleteBtn, 'Delete', 'trash', 'before');
+    actionsBar.appendChild(deleteBtn);
+
+    drawer.appendChild(actionsBar);
+
+    if (isEditing) {
+      drawer.appendChild(createSavedItemInlineEditForm(item));
     }
   }
 
-  if (!isInactive && typeof item.confidence === 'number' && item.confidence < 0.5) {
-    const hintChip = document.createElement('span');
-    hintChip.className = 'meta-chip meta-chip-review';
-    hintChip.textContent = 'Double-check details';
-    metaRow.appendChild(hintChip);
-  }
-
-  if (item.deep_link || item.source_url) {
-    const targetUrl = item.deep_link || item.source_url;
-    const viewBtn = document.createElement('button');
-    viewBtn.type = 'button';
-    viewBtn.className = 'link-pill';
-    viewBtn.dataset.action = 'open-deeplink';
-    viewBtn.dataset.id = item.id;
-    viewBtn.title = item.source_domain ? `Open on ${item.source_domain}` : 'Open linked page';
-    viewBtn.textContent = item.deep_link ? 'View on page ↗' : `${item.source_domain || 'Open page'} ↗`;
-    if (targetUrl) {
-      metaRow.appendChild(viewBtn);
-    }
-  }
-
-  // Phase 5: Calendar, `.ics`, and Todoist Sync Status & Action Pills
-  const googleJob = findSyncJob(item.id, 'google');
-  const todoistJob = findSyncJob(item.id, 'todoist');
-  const isSyncingGoogle = state.syncingKeys.has(`${item.id}:google`);
-  const isSyncingTodoist = state.syncingKeys.has(`${item.id}:todoist`);
-  const showCalendarTools = Boolean(item.due_date || item.item_type === 'event');
-
-  if (item.synced_to_calendar) {
-    const calDone = document.createElement('span');
-    calDone.className = 'meta-chip meta-chip-synced';
-    calDone.textContent = 'Calendar ✓';
-    metaRow.appendChild(calDone);
-  } else if (isSyncingGoogle) {
-    const calBusy = document.createElement('span');
-    calBusy.className = 'meta-chip';
-    calBusy.textContent = 'Syncing...';
-    metaRow.appendChild(calBusy);
-  } else if (googleJob?.status === 'pending') {
-    const calQueued = document.createElement('span');
-    calQueued.className = 'meta-chip';
-    calQueued.title = googleJob.last_error || 'Will retry automatically when online';
-    calQueued.textContent = 'Calendar queued';
-    metaRow.appendChild(calQueued);
-  } else if (googleJob?.status === 'failed' && !isInactive) {
-    const calRetry = document.createElement('button');
-    calRetry.type = 'button';
-    calRetry.className = 'link-pill sync-pill-warn';
-    calRetry.dataset.action = 'sync-google';
-    calRetry.dataset.id = item.id;
-    calRetry.title = googleJob.last_error || 'Calendar sync failed — click to retry';
-    calRetry.textContent = 'Calendar retry';
-    metaRow.appendChild(calRetry);
-  } else if (!isInactive && showCalendarTools) {
-    const calBtn = document.createElement('button');
-    calBtn.type = 'button';
-    calBtn.className = 'link-pill link-pill-subtle';
-    calBtn.dataset.action = 'calendar-action';
-    calBtn.dataset.id = item.id;
-    calBtn.title = state.googleAuthStatus.connected
-      ? 'Push directly to Google Calendar'
-      : 'Open pre-filled event in Google Calendar';
-    calBtn.textContent = state.googleAuthStatus.connected ? 'Calendar +' : 'Calendar ↗';
-    metaRow.appendChild(calBtn);
-  }
-
-  if (!isInactive && showCalendarTools) {
-    const icsBtn = document.createElement('button');
-    icsBtn.type = 'button';
-    icsBtn.className = 'link-pill link-pill-subtle';
-    icsBtn.dataset.action = 'download-ics';
-    icsBtn.dataset.id = item.id;
-    icsBtn.title = 'Download RFC 5545 .ics calendar file';
-    icsBtn.textContent = '.ics';
-    metaRow.appendChild(icsBtn);
-  }
-
-  if (item.synced_to_todoist) {
-    const tdDone = document.createElement('span');
-    tdDone.className = 'meta-chip meta-chip-synced';
-    tdDone.textContent = 'Todoist ✓';
-    metaRow.appendChild(tdDone);
-  } else if (isSyncingTodoist) {
-    const tdBusy = document.createElement('span');
-    tdBusy.className = 'meta-chip';
-    tdBusy.textContent = 'Syncing...';
-    metaRow.appendChild(tdBusy);
-  } else if (todoistJob?.status === 'pending') {
-    const tdQueued = document.createElement('span');
-    tdQueued.className = 'meta-chip';
-    tdQueued.title = todoistJob.last_error || 'Will retry automatically when online';
-    tdQueued.textContent = 'Todoist queued';
-    metaRow.appendChild(tdQueued);
-  } else if (todoistJob?.status === 'failed' && !isInactive) {
-    const tdRetry = document.createElement('button');
-    tdRetry.type = 'button';
-    tdRetry.className = 'link-pill sync-pill-warn';
-    tdRetry.dataset.action = 'sync-todoist';
-    tdRetry.dataset.id = item.id;
-    tdRetry.title = todoistJob.last_error || 'Todoist sync failed — click to retry';
-    tdRetry.textContent = 'Todoist retry';
-    metaRow.appendChild(tdRetry);
-  } else if (!isInactive && item.item_type !== 'event') {
-    const tdBtn = document.createElement('button');
-    tdBtn.type = 'button';
-    tdBtn.className = 'link-pill link-pill-subtle';
-    tdBtn.dataset.action = 'sync-todoist';
-    tdBtn.dataset.id = item.id;
-    tdBtn.title = state.todoistAuthStatus.connected
-      ? 'Push task to Todoist (API v1)'
-      : 'Configure Todoist in Preferences';
-    tdBtn.textContent = 'Todoist +';
-    metaRow.appendChild(tdBtn);
-  }
-
-  if (isArchived) {
-    const restoreBtn = document.createElement('button');
-    restoreBtn.type = 'button';
-    restoreBtn.className = 'link-pill';
-    restoreBtn.dataset.action = 'restore-item';
-    restoreBtn.dataset.id = item.id;
-    restoreBtn.textContent = 'Restore';
-    metaRow.appendChild(restoreBtn);
-  }
-
-  if (metaRow.childElementCount > 0) {
-    body.appendChild(metaRow);
-  }
-
-  const deleteBtn = document.createElement('button');
-  deleteBtn.type = 'button';
-  deleteBtn.className = 'delete-btn';
-  deleteBtn.dataset.action = 'delete-item';
-  deleteBtn.dataset.id = item.id;
-  deleteBtn.title = 'Delete';
-  deleteBtn.setAttribute('aria-label', `Delete "${item.title}"`);
-  deleteBtn.appendChild(createTrashIconSvg());
-
-  card.append(checkbox, body, deleteBtn);
+  card.appendChild(drawer);
   return card;
 }
 
-/**
- * Appends a labeled section header + item cards to a DocumentFragment.
- *
- * @param {DocumentFragment} fragment
- * @param {string} title
- * @param {Array<Record<string, any>>} items
- * @param {Map<string, any>} [conflictMap]
- * @param {string} [labelModifierClass]
- */
-function appendGroupSection(fragment, title, items, conflictMap = new Map(), labelModifierClass = '') {
+function appendGroupSection(
+  fragment,
+  title,
+  items,
+  conflictMap = new Map(),
+  labelModifierClass = ''
+) {
   if (!items.length) {
     return;
   }
@@ -3121,11 +3634,148 @@ function appendGroupSection(fragment, title, items, conflictMap = new Map(), lab
   }
 }
 
+/* ==========================================================================
+   OMNIBOX SMART UNIFIED FEED & CLASSIC RECALL / BRIEFING VIEWS
+   ========================================================================== */
+
 /**
- * Renders the `Recall` tab:
- * - Surfaces `"On This Page"` and `"Also on {domain}"` open items at top (deduplicated by `id`)
- * - Supports instant keyword/#tag/domain search and quick filter pills
+ * Checks whether an item matches a search query string across title, notes,
+ * domain, quote, subtasks, and `#tags`.
+ *
+ * @param {Record<string, any>} item
+ * @param {string} lowerQuery
+ * @returns {boolean}
  */
+function itemMatchesSearchQuery(item, lowerQuery) {
+  if (!lowerQuery) {
+    return true;
+  }
+  const haystack = [
+    item.title,
+    item.description || '',
+    item.source_domain || '',
+    item.source_quote || '',
+    ...(item.subtasks || []),
+    ...(item.tags || []).map((t) => `#${t}`)
+  ]
+    .join(' ')
+    .toLowerCase();
+  return haystack.includes(lowerQuery);
+}
+
+/**
+ * Renders the Omnibox Smart Feed:
+ * 1. Live search results when `#omnibox-search-bar` has an active query.
+ * 2. Otherwise:
+ *    - **`On this page`**: surfaced directly below the Omnibox *only* when the active
+ *      tab has open linked items (completely hidden when empty).
+ *    - Unified **`Upcoming`** schedule groups (`Time overlaps`, `Overdue`, `Today`,
+ *      `Upcoming`, `No date`, and collapsible `Completed`).
+ */
+function renderOmniboxFeed(openItems, doneItems, conflictMap) {
+  dom.omniboxItemsList.replaceChildren();
+
+  const query = state.omniboxSearchOpen ? state.omniboxQuery.trim().toLowerCase() : '';
+  if (query) {
+    const matches = state.items.filter((item) => itemMatchesSearchQuery(item, query));
+    if (!matches.length) {
+      const emptySearch = document.createElement('div');
+      emptySearch.className = 'empty-list';
+      emptySearch.textContent = `No matches for "${state.omniboxQuery.trim()}".`;
+      dom.omniboxItemsList.appendChild(emptySearch);
+      return;
+    }
+
+    const searchFrag = document.createDocumentFragment();
+    appendGroupSection(searchFrag, 'Search results', matches, conflictMap);
+    dom.omniboxItemsList.appendChild(searchFrag);
+    return;
+  }
+
+  const context = partitionItemsForUrlContext(openItems, state.tabInfo.url);
+  const onThisPageItems = context.pageItems;
+  const onThisPageIds = new Set(onThisPageItems.map((item) => item.id));
+
+  if (!openItems.length && !doneItems.length) {
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'empty-list';
+    emptyEl.textContent = 'No open tasks yet. Write, dictate, or scan a page above.';
+    dom.omniboxItemsList.appendChild(emptyEl);
+    return;
+  }
+
+  const now = new Date();
+  const { todayDate } = getLocalWallClock(now);
+
+  const timeOverlaps = [];
+  const overdue = [];
+  const today = [];
+  const upcoming = [];
+  const noDate = [];
+
+  for (const item of openItems) {
+    if (onThisPageIds.has(item.id)) {
+      continue;
+    }
+    const conflict = conflictMap.get(item.id);
+    if (conflict?.hasScheduleConflict) {
+      timeOverlaps.push(item);
+    } else if (isItemOverdueLocal(item, now)) {
+      overdue.push(item);
+    } else if (item.due_date === todayDate) {
+      today.push(item);
+    } else if (item.due_date && item.due_date > todayDate) {
+      upcoming.push(item);
+    } else {
+      noDate.push(item);
+    }
+  }
+
+  const fragment = document.createDocumentFragment();
+
+  // Surface "On this page" strictly when open page-linked items exist
+  if (onThisPageItems.length > 0) {
+    appendGroupSection(
+      fragment,
+      'On this page',
+      onThisPageItems,
+      conflictMap,
+      'group-label-navy'
+    );
+  }
+
+  appendGroupSection(fragment, 'Time overlaps', timeOverlaps, conflictMap, 'group-label-danger');
+  appendGroupSection(fragment, 'Overdue', overdue, conflictMap, 'group-label-danger');
+  appendGroupSection(fragment, 'Today', today, conflictMap, 'group-label-navy');
+  appendGroupSection(fragment, 'Upcoming', upcoming, conflictMap);
+  appendGroupSection(fragment, 'No date', noDate, conflictMap);
+
+  if (doneItems.length > 0) {
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'group-toggle-btn';
+    toggleBtn.dataset.action = 'toggle-omnibox-completed';
+    toggleBtn.setAttribute('aria-expanded', String(state.omniboxCompletedOpen));
+
+    const labelSpan = document.createElement('span');
+    labelSpan.textContent = `Completed (${doneItems.length})`;
+
+    const stateSpan = document.createElement('span');
+    stateSpan.textContent = state.omniboxCompletedOpen ? 'Hide' : 'Show';
+
+    toggleBtn.append(labelSpan, stateSpan);
+    fragment.appendChild(toggleBtn);
+
+    if (state.omniboxCompletedOpen) {
+      for (const doneItem of doneItems) {
+        fragment.appendChild(createItemCardElement(doneItem, null));
+      }
+    }
+  }
+
+  dom.omniboxItemsList.appendChild(fragment);
+}
+
 function renderRecallView(conflictMap = new Map()) {
   dom.recallItemsList.replaceChildren();
 
@@ -3133,7 +3783,6 @@ function renderRecallView(conflictMap = new Map()) {
   dom.recallCount.textContent = String(context.badgeCount);
   dom.recallCount.hidden = context.badgeCount === 0;
 
-  // Apply search + quick filter pills (including Phase 5 Archived filter)
   const query = state.recallQuery.trim().toLowerCase();
   const matchesFilter = (item) => {
     if (state.recallFilter === 'archived') {
@@ -3141,7 +3790,6 @@ function renderRecallView(conflictMap = new Map()) {
         return false;
       }
     } else if (item.status === 'archived' && !query) {
-      // Hide archived items from default browsable Recall unless searching or filtering Archived
       return false;
     }
 
@@ -3154,20 +3802,7 @@ function renderRecallView(conflictMap = new Map()) {
     if (state.recallFilter === 'high' && item.priority !== 'high') {
       return false;
     }
-    if (!query) {
-      return true;
-    }
-    const haystack = [
-      item.title,
-      item.description || '',
-      item.source_domain || '',
-      item.source_quote || '',
-      ...(item.subtasks || []),
-      ...(item.tags || []).map((t) => `#${t}`)
-    ]
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(query);
+    return itemMatchesSearchQuery(item, query);
   };
 
   const filteredAll = state.items.filter(matchesFilter);
@@ -3211,7 +3846,6 @@ function renderRecallView(conflictMap = new Map()) {
       appendGroupSection(fragment, otherTitle, remainingMatches, conflictMap);
     }
   } else {
-    // Active search query, Archived filter, or non-webpage tab
     appendGroupSection(fragment, 'On this page', pageMatches, conflictMap, 'group-label-navy');
     if (context.domain) {
       appendGroupSection(fragment, `Also on ${context.domain}`, siteMatches, conflictMap);
@@ -3228,17 +3862,12 @@ function renderRecallView(conflictMap = new Map()) {
   dom.recallItemsList.appendChild(fragment);
 }
 
-/**
- * Renders `Upcoming` with strict single-card partitioning across open items:
- * `Time overlaps` -> `Overdue` -> `Today` -> `Upcoming` -> `No date`, plus collapsible `Completed`.
- */
 function renderBriefingView(openItems, doneItems, conflictMap) {
   dom.briefingItemsList.replaceChildren();
 
   const now = new Date();
   const { todayDate } = getLocalWallClock(now);
 
-  // Top summary totals computed across the FULL open set
   const todayOpenTotal = openItems.filter((item) => item.due_date === todayDate).length;
   const conflictOpenTotal = openItems.filter(
     (item) => conflictMap.get(item.id)?.hasScheduleConflict
@@ -3257,7 +3886,6 @@ function renderBriefingView(openItems, doneItems, conflictMap) {
     return;
   }
 
-  // Partition each open item into AT MOST ONE section (no duplicate cards in DOM)
   const timeOverlaps = [];
   const overdue = [];
   const today = [];
@@ -3312,9 +3940,6 @@ function renderBriefingView(openItems, doneItems, conflictMap) {
   dom.briefingItemsList.appendChild(fragment);
 }
 
-/**
- * Synchronizes counters, Conflict Radar maps, and lists across Clip, Recall, and Briefing.
- */
 function renderAllViews() {
   const allItems = state.items;
   const activeItems = allItems.filter((item) => item.status !== 'archived');
@@ -3325,7 +3950,10 @@ function renderAllViews() {
   dom.briefingCount.textContent = String(openItems.length);
   dom.briefingCount.hidden = openItems.length === 0;
 
-  // 1. Clip "Up Next" list (open + recently done; archived items live cleanly in Recall -> Archived)
+  // 1. Omnibox Smart Unified Feed
+  renderOmniboxFeed(openItems, doneItems, conflictMap);
+
+  // 2. Classic Add "Open tasks" list
   if (openItems.length > 0) {
     dom.clipSavedSummary.textContent =
       openItems.length === 1 ? '1 open' : `${openItems.length} open`;
@@ -3349,39 +3977,30 @@ function renderAllViews() {
     dom.clipItemsList.appendChild(clipFrag);
   }
 
-  // Re-evaluate live Clip banner in case open items changed beneath an active draft
   const hasDraftInput = Boolean(
     dom.quickCaptureInput.value.trim() ||
-    dom.fieldTitle.value.trim() ||
-    dom.fieldDueDate.value ||
-    dom.fieldDueTime.value
+      dom.fieldTitle.value.trim() ||
+      dom.fieldDueDate.value ||
+      dom.fieldDueTime.value
   );
   updateClipConflictBanner(hasDraftInput);
 
-  // 2. Recall contextual + search view
+  // 3. Classic Recall & Briefing views
   renderRecallView(conflictMap);
-
-  // 3. Briefing single-card partitioned agenda
   renderBriefingView(openItems, doneItems, conflictMap);
 }
 
 async function refreshItemsFromDB() {
-  const [items, syncQueue] = await Promise.all([
-    getAllItems(),
-    getAllSyncQueueEntries()
-  ]);
+  const [items, syncQueue] = await Promise.all([getAllItems(), getAllSyncQueueEntries()]);
   state.items = items;
   state.syncQueue = syncQueue;
   renderAllViews();
 }
 
-/**
- * Safeguard #2: Dispatches an external sync job exclusively to `background.js`
- * (`SYNC_ITEM`) so the single-context mutex serializes all API requests.
- *
- * @param {string} itemId
- * @param {'google' | 'todoist'} service
- */
+/* ==========================================================================
+   EXTERNAL SYNC DISPATCH, FORM SUBMIT & PROGRESSIVE CARD ACTIONS
+   ========================================================================== */
+
 async function triggerBackgroundItemSync(itemId, service) {
   const syncKey = `${itemId}:${service}`;
   if (state.syncingKeys.has(syncKey)) {
@@ -3401,18 +4020,12 @@ async function triggerBackgroundItemSync(itemId, service) {
     await refreshItemsFromDB();
 
     if (res?.job?.status === 'failed' && res.job.last_error) {
-      if (state.activeTab === 'clip') {
-        showFormFeedback(res.job.last_error, true);
-      }
+      showFormFeedback(res.job.last_error, true);
     } else if (res?.job?.status === 'pending') {
-      if (state.activeTab === 'clip') {
-        showFormFeedback('Offline — queued for automatic sync retry.');
-      }
+      showFormFeedback('Offline — queued for automatic sync retry.');
     }
   } catch (error) {
-    if (state.activeTab === 'clip') {
-      showFormFeedback(error?.message || 'Unable to trigger sync.', true);
-    }
+    showFormFeedback(error?.message || 'Unable to trigger sync.', true);
   } finally {
     state.syncingKeys.delete(syncKey);
     renderAllViews();
@@ -3439,63 +4052,101 @@ function openPreferencesSection(section) {
   refreshSyncAccountsUI();
 }
 
+/**
+ * Safeguards #1 & #3:
+ * - Flushes active voice dictation cleanly before saving.
+ * - Saves clean short commands (e.g. `"Submit report Friday 5pm"`) instantaneously via
+ *   `deterministic_parser.js`.
+ * - Routes voice transcripts or conversational/multi-clause/Taglish phrasing through
+ *   `routeSingleCaptureWithTimeout()` (`3.5s` ceiling) when `Offline parser only` is OFF.
+ */
 async function handleFormSubmit(event) {
   event.preventDefault();
-
-  if (state.isRecordingVoice) {
-    await stopVoiceRecording({ skipAIRefine: false });
-  }
-
-  if (!dom.fieldTitle.value.trim() && dom.quickCaptureInput.value.trim()) {
-    syncQuickCaptureDraft();
-  }
-
-  const title = dom.fieldTitle.value.trim();
-  if (!title) {
-    showFormFeedback('Type or capture a reminder first before saving.', true);
-    if (state.detailsOpen) {
-      dom.fieldTitle.focus();
-    } else {
-      dom.quickCaptureInput.focus();
-    }
+  if (state.isSubmittingItem) {
     return;
   }
 
-  const rawNotes = dom.fieldNotes.value.trim();
-  const subtasks = parseSubtasksText(dom.fieldSubtasks.value);
-  const tags = extractTags(
-    `${dom.quickCaptureInput.value} ${title} ${rawNotes}`,
-    state.draftTags.length ? state.draftTags : state.settings?.default_tags || []
-  );
-  const cleanDescription = cleanUserNotes(rawNotes);
-
-  const isScreenshotCapture = Boolean(state.activeCropSession || state.clipMode === 'screenshot');
-  const captureType = isScreenshotCapture
-    ? 'screenshot'
-    : state.clipMode === 'voice' || state.draftFromVoice
-      ? 'voice'
-      : 'text';
-
-  let sourceUrl = null;
-  let sourceDomain = null;
-  let sourceQuote = state.draftSourceQuote;
-  let deepLink = null;
-
-  if (dom.fieldLinkPage.checked) {
-    if (state.cropContext?.sourceUrl) {
-      sourceUrl = state.cropContext.sourceUrl;
-      sourceDomain = state.cropContext.sourceDomain || normalizeDomain(sourceUrl);
-      sourceQuote = state.cropContext.sourceQuote || sourceQuote;
-      deepLink =
-        state.cropContext.deepLink ||
-        (sourceUrl && sourceQuote ? buildTextFragmentUrl(sourceUrl, sourceQuote) : null);
-    } else if (!state.tabInfo.restricted && state.tabInfo.url) {
-      sourceUrl = stripTextDirective(state.tabInfo.url);
-      sourceDomain = normalizeDomain(state.tabInfo.url);
-    }
-  }
+  state.isSubmittingItem = true;
+  dom.saveItemBtn.disabled = true;
 
   try {
+    const cameFromVoice = Boolean(
+      state.isRecordingVoice || state.draftFromVoice || state.clipMode === 'voice'
+    );
+
+    if (state.isRecordingVoice) {
+      await stopVoiceRecording({ skipAIRefine: true });
+    }
+
+    const rawQuick = dom.quickCaptureInput.value.trim();
+    if (!dom.fieldTitle.value.trim() && rawQuick) {
+      syncQuickCaptureDraft();
+    }
+
+    const shouldRunConversationalPolish = Boolean(
+      rawQuick &&
+        !state.settings?.force_offline_parser &&
+        !state.detailsManuallyEdited &&
+        !state.aiHydratedDraft &&
+        !state.activeCropSession &&
+        (cameFromVoice || isConversationalOrCodeSwitched(rawQuick))
+    );
+
+    if (shouldRunConversationalPolish) {
+      const { item } = await routeSingleCaptureWithTimeout(rawQuick, AI_CLEANUP_TIMEOUT_MS);
+      if (item && item.title) {
+        applyStructuredItemToClipForm(item, { syncQuickInput: false });
+      }
+    }
+
+    const title = dom.fieldTitle.value.trim();
+    if (!title) {
+      showFormFeedback('Write or dictate a task first before saving.', true);
+      if (state.detailsOpen) {
+        dom.fieldTitle.focus();
+      } else {
+        dom.quickCaptureInput.focus();
+      }
+      return;
+    }
+
+    const rawNotes = dom.fieldNotes.value.trim();
+    const subtasks = parseSubtasksText(dom.fieldSubtasks.value);
+    const tags = extractTags(
+      `${rawQuick} ${title} ${rawNotes}`,
+      state.draftTags.length ? state.draftTags : state.settings?.default_tags || []
+    );
+    const cleanDescription = cleanUserNotes(rawNotes);
+
+    const isScreenshotCapture = Boolean(
+      state.activeCropSession ||
+        (state.uiMode === 'classic' && state.clipMode === 'screenshot')
+    );
+    const captureType = isScreenshotCapture
+      ? 'screenshot'
+      : cameFromVoice
+        ? 'voice'
+        : 'text';
+
+    let sourceUrl = null;
+    let sourceDomain = null;
+    let sourceQuote = state.draftSourceQuote;
+    let deepLink = null;
+
+    if (dom.fieldLinkPage.checked) {
+      if (state.cropContext?.sourceUrl) {
+        sourceUrl = state.cropContext.sourceUrl;
+        sourceDomain = state.cropContext.sourceDomain || normalizeDomain(sourceUrl);
+        sourceQuote = state.cropContext.sourceQuote || sourceQuote;
+        deepLink =
+          state.cropContext.deepLink ||
+          (sourceUrl && sourceQuote ? buildTextFragmentUrl(sourceUrl, sourceQuote) : null);
+      } else if (!state.tabInfo.restricted && state.tabInfo.url) {
+        sourceUrl = stripTextDirective(state.tabInfo.url);
+        sourceDomain = normalizeDomain(state.tabInfo.url);
+      }
+    }
+
     await addItem({
       capture_type: captureType,
       item_type: dom.fieldType.value,
@@ -3519,9 +4170,28 @@ async function handleFormSubmit(event) {
     resetCaptureForm();
     await refreshItemsFromDB();
     showFormFeedback('Saved');
+    focusPrimaryComposerInput();
   } catch (error) {
-    showFormFeedback(error?.message || 'Unable to save reminder.', true);
+    showFormFeedback(error?.message || 'Unable to save task.', true);
+  } finally {
+    state.isSubmittingItem = false;
+    dom.saveItemBtn.disabled = false;
   }
+}
+
+function toggleItemExpanded(itemId) {
+  if (!itemId) {
+    return;
+  }
+  if (state.expandedItemIds.has(itemId)) {
+    state.expandedItemIds.delete(itemId);
+    if (state.editingItemId === itemId) {
+      state.editingItemId = null;
+    }
+  } else {
+    state.expandedItemIds.add(itemId);
+  }
+  renderAllViews();
 }
 
 async function handleItemListAction(event) {
@@ -3530,12 +4200,34 @@ async function handleItemListAction(event) {
     return;
   }
 
+  // Keyboard Enter / Space on collapsed/expanded task summary row
+  if (event.type === 'keydown') {
+    const summaryRow = target.closest('.item-summary-row[data-action="toggle-expand"]');
+    if (
+      summaryRow &&
+      target === summaryRow &&
+      (event.key === 'Enter' || event.key === ' ')
+    ) {
+      event.preventDefault();
+      toggleItemExpanded(summaryRow.dataset.id);
+    }
+    return;
+  }
+
+  // Checkbox completion toggle (never toggles drawer)
   const checkbox = target.closest('input[data-action="toggle-status"]');
   if (checkbox && event.type === 'change') {
+    event.stopPropagation();
     const id = checkbox.dataset.id;
     const nextStatus = checkbox.checked ? 'done' : 'open';
     try {
       await updateItem(id, { status: nextStatus });
+      if (nextStatus === 'done') {
+        state.expandedItemIds.delete(id);
+        if (state.editingItemId === id) {
+          state.editingItemId = null;
+        }
+      }
       notifyBadgesChanged();
       await refreshItemsFromDB();
       if (state.scanDrafts.length) {
@@ -3552,6 +4244,13 @@ async function handleItemListAction(event) {
     return;
   }
 
+  const toggleOmniboxDoneBtn = target.closest('button[data-action="toggle-omnibox-completed"]');
+  if (toggleOmniboxDoneBtn) {
+    state.omniboxCompletedOpen = !state.omniboxCompletedOpen;
+    renderAllViews();
+    return;
+  }
+
   const toggleCompletedBtn = target.closest('button[data-action="toggle-completed-group"]');
   if (toggleCompletedBtn) {
     state.briefingCompletedOpen = !state.briefingCompletedOpen;
@@ -3561,6 +4260,7 @@ async function handleItemListAction(event) {
 
   const deepLinkBtn = target.closest('button[data-action="open-deeplink"]');
   if (deepLinkBtn) {
+    event.stopPropagation();
     const item = state.items.find((entry) => entry.id === deepLinkBtn.dataset.id);
     const urlToOpen = item?.deep_link || item?.source_url;
     if (urlToOpen) {
@@ -3569,8 +4269,18 @@ async function handleItemListAction(event) {
     return;
   }
 
+  const editBtn = target.closest('button[data-action="toggle-inline-edit"]');
+  if (editBtn) {
+    event.stopPropagation();
+    const id = editBtn.dataset.id;
+    state.editingItemId = state.editingItemId === id ? null : id;
+    renderAllViews();
+    return;
+  }
+
   const restoreBtn = target.closest('button[data-action="restore-item"]');
   if (restoreBtn) {
+    event.stopPropagation();
     const id = restoreBtn.dataset.id;
     try {
       await updateItem(id, { status: 'open' });
@@ -3584,6 +4294,7 @@ async function handleItemListAction(event) {
 
   const downloadIcsBtn = target.closest('button[data-action="download-ics"]');
   if (downloadIcsBtn) {
+    event.stopPropagation();
     const item = state.items.find((entry) => entry.id === downloadIcsBtn.dataset.id);
     if (item) {
       downloadItemAsICS(item);
@@ -3593,6 +4304,7 @@ async function handleItemListAction(event) {
 
   const calendarActionBtn = target.closest('button[data-action="calendar-action"]');
   if (calendarActionBtn) {
+    event.stopPropagation();
     const item = state.items.find((entry) => entry.id === calendarActionBtn.dataset.id);
     if (!item) {
       return;
@@ -3607,6 +4319,7 @@ async function handleItemListAction(event) {
 
   const syncGoogleBtn = target.closest('button[data-action="sync-google"]');
   if (syncGoogleBtn) {
+    event.stopPropagation();
     const item = state.items.find((entry) => entry.id === syncGoogleBtn.dataset.id);
     if (!item) {
       return;
@@ -3621,6 +4334,7 @@ async function handleItemListAction(event) {
 
   const syncTodoistBtn = target.closest('button[data-action="sync-todoist"]');
   if (syncTodoistBtn) {
+    event.stopPropagation();
     const item = state.items.find((entry) => entry.id === syncTodoistBtn.dataset.id);
     if (!item) {
       return;
@@ -3635,8 +4349,13 @@ async function handleItemListAction(event) {
 
   const deleteBtn = target.closest('button[data-action="delete-item"]');
   if (deleteBtn) {
+    event.stopPropagation();
     const id = deleteBtn.dataset.id;
     try {
+      state.expandedItemIds.delete(id);
+      if (state.editingItemId === id) {
+        state.editingItemId = null;
+      }
       await deleteItem(id);
       notifyBadgesChanged();
       await refreshItemsFromDB();
@@ -3646,6 +4365,13 @@ async function handleItemListAction(event) {
     } catch (error) {
       console.error('[Ross] Failed to delete item:', error);
     }
+    return;
+  }
+
+  // Row click toggles progressive-disclosure drawer
+  const summaryRow = target.closest('.item-summary-row[data-action="toggle-expand"]');
+  if (summaryRow) {
+    toggleItemExpanded(summaryRow.dataset.id);
   }
 }
 
@@ -3653,7 +4379,62 @@ async function handleItemListAction(event) {
    EVENT BINDING & BOOTSTRAP
    ========================================================================== */
 
+function toggleOmniboxSearch(forceState) {
+  const nextOpen =
+    typeof forceState === 'boolean' ? forceState : !state.omniboxSearchOpen;
+  state.omniboxSearchOpen = nextOpen;
+  if (!nextOpen) {
+    state.omniboxQuery = '';
+    dom.omniboxSearchInput.value = '';
+  }
+  syncLayoutVisibility();
+  renderAllViews();
+
+  if (nextOpen) {
+    requestAnimationFrame(() => {
+      dom.omniboxSearchInput.focus();
+    });
+  } else {
+    focusPrimaryComposerInput();
+  }
+}
+
 function bindEvents() {
+  // Header layout toggle & Preferences layout select
+  dom.toggleUiMode.addEventListener('click', () => {
+    const nextMode = state.uiMode === 'omnibox' ? 'classic' : 'omnibox';
+    setUiMode(nextMode, { persist: true });
+  });
+
+  dom.settingUiMode.addEventListener('change', () => {
+    const chosen = dom.settingUiMode.value === 'classic' ? 'classic' : 'omnibox';
+    setUiMode(chosen, { persist: true });
+  });
+
+  dom.openShortcutsBtn.addEventListener('click', handleOpenShortcutsPage);
+
+  // Header Omnibox search toggle & inline search controls
+  dom.omniboxSearchToggle.addEventListener('click', () => {
+    toggleOmniboxSearch();
+  });
+
+  dom.omniboxSearchInput.addEventListener('input', () => {
+    state.omniboxQuery = dom.omniboxSearchInput.value;
+    renderAllViews();
+  });
+
+  dom.omniboxSearchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      toggleOmniboxSearch(false);
+    }
+  });
+
+  dom.omniboxSearchClear.addEventListener('click', () => {
+    toggleOmniboxSearch(false);
+  });
+
+  // Classic 4-tab navigation
   for (const btn of dom.tabButtons) {
     btn.addEventListener('click', () => {
       setActiveTab(btn.dataset.tab);
@@ -3665,6 +4446,7 @@ function bindEvents() {
     dom.settingsPanel.hidden = !willOpen;
     dom.settingsToggle.setAttribute('aria-expanded', String(willOpen));
     if (willOpen) {
+      refreshShortcutsUI();
       refreshRouterAndPermissionUI();
       refreshSyncAccountsUI();
     } else {
@@ -3709,7 +4491,6 @@ function bindEvents() {
   dom.saveByokBtn.addEventListener('click', handleSaveBYOKClick);
   dom.grantByokBtn.addEventListener('click', handleGrantBYOKClick);
 
-  // Phase 5 Preferences bindings: Google Calendar, Todoist, Lifecycle, Export & Wipe
   dom.toggleGoogleConfigBtn.addEventListener('click', () => {
     const willShow = dom.googleConfigFields.hidden;
     dom.googleConfigFields.hidden = !willShow;
@@ -3752,7 +4533,8 @@ function bindEvents() {
     });
   }
 
-  // Scan Page controls
+  // Scan Page controls (shared by Omnibox scan bar & Classic Scan tab)
+  dom.omniboxScanBtn.addEventListener('click', handleScanPageClick);
   dom.scanPageBtn.addEventListener('click', handleScanPageClick);
 
   dom.cancelScanBtn.addEventListener('click', () => {
@@ -3786,9 +4568,10 @@ function bindEvents() {
   dom.scanDiscardBtn.addEventListener('click', () => {
     state.scanDrafts = [];
     state.scanTierLabel = '';
+    dom.scanFeedback.hidden = true;
     writeScanSession(null);
-    renderScanHeroState();
     renderBatchReviewSection();
+    renderScanHeroState();
   });
 
   dom.saveSelectedBtn.addEventListener('click', handleSaveSelectedClick);
@@ -3797,13 +4580,25 @@ function bindEvents() {
 
   dom.jumpToClipBtn.addEventListener('click', () => {
     setActiveTab('clip');
-    dom.quickCaptureInput.focus();
+    focusPrimaryComposerInput();
   });
 
-  // Clip mode pills + Screenshot & Voice controls
+  // 1-Tap Omnibox Voice & Crop + Classic mode pills
+  dom.omniboxMicBtn.addEventListener('click', () => {
+    if (state.isRecordingVoice) {
+      stopVoiceRecording({ skipAIRefine: false });
+    } else {
+      startVoiceRecording();
+    }
+  });
+
+  dom.omniboxCropBtn.addEventListener('click', handleStartCropClick);
+
   dom.clipModeStrip.addEventListener('click', (event) => {
     const pill =
-      event.target instanceof Element ? event.target.closest('.mode-pill[data-clip-mode]') : null;
+      event.target instanceof Element
+        ? event.target.closest('.mode-pill[data-clip-mode]')
+        : null;
     if (pill && pill.dataset.clipMode) {
       setClipMode(/** @type {'text' | 'screenshot' | 'voice'} */ (pill.dataset.clipMode));
     }
@@ -3814,6 +4609,7 @@ function bindEvents() {
   dom.discardCropBtn.addEventListener('click', async () => {
     await clearCropSessionState();
     resetCaptureForm();
+    focusPrimaryComposerInput();
   });
   dom.analyzeCropBtn.addEventListener('click', () => {
     analyzeActiveCropSession({ allowDownloadGesture: true });
@@ -3827,10 +4623,13 @@ function bindEvents() {
     }
   });
 
-  // Clip quick capture, Smart Fill & details
-  dom.quickCaptureInput.addEventListener('input', syncQuickCaptureDraft);
+  // Safeguard #3: Guard Enter submit with !event.shiftKey && !event.isComposing
+  dom.quickCaptureInput.addEventListener('input', () => {
+    state.aiHydratedDraft = false;
+    syncQuickCaptureDraft();
+  });
   dom.quickCaptureInput.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       dom.itemForm.requestSubmit();
     }
@@ -3851,7 +4650,7 @@ function bindEvents() {
     }
     await clearCropSessionState();
     resetCaptureForm();
-    dom.quickCaptureInput.focus();
+    focusPrimaryComposerInput();
   });
 
   const detailInputs = [
@@ -3882,14 +4681,17 @@ function bindEvents() {
 
   dom.itemForm.addEventListener('submit', handleFormSubmit);
 
-  // Recall search & filter pills
+  // Classic Recall search & filter pills
   dom.recallSearchInput.addEventListener('input', () => {
     state.recallQuery = dom.recallSearchInput.value;
     renderAllViews();
   });
 
   dom.recallFilterStrip.addEventListener('click', (event) => {
-    const btn = event.target instanceof Element ? event.target.closest('.filter-pill[data-recall-filter]') : null;
+    const btn =
+      event.target instanceof Element
+        ? event.target.closest('.filter-pill[data-recall-filter]')
+        : null;
     if (!btn) {
       return;
     }
@@ -3900,9 +4702,16 @@ function bindEvents() {
     renderAllViews();
   });
 
-  for (const listEl of [dom.clipItemsList, dom.recallItemsList, dom.briefingItemsList]) {
+  // Delegated listeners across Omnibox Smart Feed and all Classic lists
+  for (const listEl of [
+    dom.omniboxItemsList,
+    dom.clipItemsList,
+    dom.recallItemsList,
+    dom.briefingItemsList
+  ]) {
     listEl.addEventListener('change', handleItemListAction);
     listEl.addEventListener('click', handleItemListAction);
+    listEl.addEventListener('keydown', handleItemListAction);
   }
 }
 
@@ -3911,6 +4720,9 @@ async function initPopup() {
 
   try {
     state.settings = await getSettings();
+    state.uiMode = state.settings.ui_mode === 'classic' ? 'classic' : 'omnibox';
+
+    dom.settingUiMode.value = state.uiMode;
     dom.settingDefaultPriority.value = state.settings.default_priority;
     dom.fieldPriority.value = state.settings.default_priority;
     dom.settingAutoBadge.checked = state.settings.auto_badge !== false;
@@ -3924,9 +4736,14 @@ async function initPopup() {
     dom.settingTodoistClientId.value = state.settings.todoist_client_id || '';
     dom.settingAutoDeleteArchived.checked = Boolean(state.settings.auto_delete_archived);
 
-    await refreshSyncAccountsUI();
-    await syncBasicActiveTabContext();
-    await refreshItemsFromDB();
+    syncLayoutVisibility();
+    refreshShortcutsUI();
+
+    await Promise.all([
+      refreshSyncAccountsUI(),
+      syncBasicActiveTabContext(),
+      refreshItemsFromDB()
+    ]);
 
     const [cropSession, savedSession] = await Promise.all([
       readCropSession(),
@@ -3954,10 +4771,26 @@ async function initPopup() {
       state.scanTierLabel = savedSession.tierLabel || '';
       state.scanSourceDomain = savedSession.sourceDomain || null;
       renderBatchReviewSection();
-      await setActiveTab('scan');
+      if (state.uiMode === 'classic') {
+        await setActiveTab('scan');
+      } else {
+        focusPrimaryComposerInput();
+      }
     } else if (savedSession?.status === 'scanning' && savedSession.extractedPayload) {
       state.interruptedPayload = savedSession.extractedPayload;
-      await setActiveTab('scan');
+      renderScanHeroState();
+      if (state.uiMode === 'classic') {
+        await setActiveTab('scan');
+      } else {
+        focusPrimaryComposerInput();
+      }
+    } else {
+      focusPrimaryComposerInput();
+    }
+
+    // Quietly check whether text is highlighted on the active webpage for "Scan selected text"
+    if (state.uiMode === 'omnibox' && !state.tabInfo.restricted) {
+      probeActiveTabSelectionQuietly();
     }
   } catch (error) {
     console.error('[Ross] Popup initialization failed:', error);

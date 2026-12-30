@@ -316,8 +316,10 @@ function buildSystemPrompt(mode, referenceDate) {
 
   let modeInstruction;
   if (mode === 'single') {
-    modeInstruction =
-      'Convert the user note into 1 structured task or event (extracting subtasks if multiple steps are mentioned).';
+    modeInstruction = [
+      'Convert the user note or voice transcript into 1 concise, plain-English structured task or event (extracting subtasks if multiple steps are mentioned).',
+      'If the input contains conversational filler, first-person phrasing, speech disfluencies, or mixed-language/Taglish expressions (for example: "i have a meeting later . tapos yung tawag doon priority niya"), distill the core action into a short, natural plain-English title (<= 60 chars, sentence case, such as "Priority meeting" or "Client call") and place any remaining useful context in description (or null if none is needed).'
+    ].join(' ');
   } else if (mode === 'image') {
     modeInstruction =
       'Examine the cropped webpage screenshot snippet and extract the actionable task, deadline, deliverable, or scheduled event into 1 structured item (including subtasks if multiple steps are shown).';
@@ -332,12 +334,13 @@ function buildSystemPrompt(mode, referenceDate) {
     `USER_TIMEZONE: ${timezone}`,
     modeInstruction,
     'Rules:',
-    '1. Return ONLY valid JSON matching {"items": [...]}.',
-    '2. Resolve relative dates ("tomorrow", "next Friday", "in 3 days") relative to CURRENT_DATE into YYYY-MM-DD, or null if unspecified.',
+    '1. Return ONLY valid JSON matching {"items": [...]}. Never include emojis or decorative symbols.',
+    '2. Resolve relative dates ("today", "later", "mamaya", "ngayon", "tomorrow", "bukas", "next Friday", "in 3 days") relative to CURRENT_DATE into YYYY-MM-DD, or null if unspecified.',
     '3. Format due_time in 24-hour HH:MM ("17:00" for 5pm/EOD), or null if unspecified.',
-    '4. Keep title concise and action-oriented (max 60 chars). Do not repeat the title in description; set description to null unless concise extra context is needed.',
-    '5. Copy source_quote VERBATIM (exact characters, 15 to 110 chars, within a single sentence/line) from the input text so browser text-fragment highlighting matches cleanly.',
-    '6. Set confidence between 0.55 and 0.98 based on clarity.'
+    '4. Map urgency cues ("urgent", "asap", "high priority", "priority niya", "importante", "kailangan agad") to priority "high", and calls/meetings ("meeting", "call", "tawag", "pulong") to item_type "event".',
+    '5. Keep title concise, plain-English, and action-oriented (max 60 chars). Never repeat raw uncleaned speech or repeat the title inside description; set description to null unless concise supporting context is helpful.',
+    '6. Copy source_quote VERBATIM (exact characters, 15 to 110 chars, within a single sentence/line) from the input text so browser text-fragment highlighting matches cleanly.',
+    '7. Set confidence between 0.55 and 0.98 based on clarity.'
   ].join('\n');
 }
 

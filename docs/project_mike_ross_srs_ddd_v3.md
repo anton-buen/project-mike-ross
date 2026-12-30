@@ -18,7 +18,7 @@
 
 ## HOW TO READ THIS DOCUMENT (Instructions for the Implementing AI)
 
-1. Implement strictly in the Phase order defined in Section 15 (Phase 1 → Phase 5). Do not skip ahead or bundle multiple phases into one unverified dump.
+1. Implement strictly in the Phase order defined in Section 10 (Phase 1 -> Phase 7). Do not skip ahead or bundle multiple phases into one unverified dump.
 2. Treat all JSON Schemas, IndexedDB stores, and CSS design tokens as strict contracts.
 3. Do NOT introduce npm, Webpack, Vite, TypeScript, React, or any backend server. The extension must load directly via `chrome://extensions` → **Load unpacked** from the `/extension` folder.
 4. Never store raw screenshots or raw audio in `IndexedDB` or `chrome.storage.local`. Process in memory only, then discard.
@@ -81,29 +81,36 @@
 
 ```
 [Active Web Tab]
-   ├── content_script.js  ──► DOM readable text extraction + text-fragment anchor builder
-   └── crop_tool.js       ──► User-triggered screenshot selection overlay
+   |-- content_script.js  --> DOM readable text extraction + text-fragment anchor builder
+   `-- crop_tool.js       --> Idempotent user-triggered screenshot selection overlay
 
-[Extension Popup (380px) — Ross Iris Violet SaaS UI]
-   ├── Scan       ──► Batch page task & deadline review
-   ├── Add        ──► Unified composer (Text / Crop / Voice) + Open tasks
-   ├── Saved      ──► Items linked to current URL/domain + search + Archived
-   └── Upcoming   ──► Grouped schedule + time overlap alerts + Preferences
+[Extension Popup (380px) — Dual-Layout Single-DOM Shell (ui_mode: "omnibox" | "classic")]
+   |-- Quick Omnibox (default):
+   |     |-- Unified Omnibox Composer (1-tap Voice, 1-tap Crop thumbnail, Enter cleanup)
+   |     |-- Contextual "Scan this page" / "Scan selected text" bar + inline review
+   |     `-- Smart Feed ("On this page" when non-empty + unified Upcoming + header search)
+   `-- Classic Tabs (header toggle):
+         |-- Scan      --> Batch page task & deadline review
+         |-- Add       --> Unified composer (Text / Crop / Voice) + Open tasks
+         |-- Saved     --> Items linked to current URL/domain + search + Archived
+         `-- Upcoming  --> Grouped schedule + time overlap alerts + Preferences
 
 [Background Service Worker (background.js)]
-   ├── Tab URL listener ──► Queries IndexedDB ──► Updates toolbar badge count
-   ├── 3-Tier AI Router (ai_router.js)
-   │     ├── Tier 1: Chrome Built-in AI (LanguageModel API, on-device)
-   │     ├── Tier 2: Optional User BYOK (OpenAI-compatible / Gemini REST)
-   │     └── Tier 3: Deterministic JS Parser (regex dates + priority + manual floor)
-   ├── Conflict Radar (conflict_radar.js) ──► Checks IndexedDB date/time overlaps
-   └── Sync Manager (sync_manager.js)
-         ├── Google Calendar (chrome.identity.getAuthToken + .ics/deep-link fallback)
-         └── Todoist API v1 (OAuth 2.0 PKCE + offline retry queue via chrome.alarms)
+   |-- Global Commands (Alt+R / MacCtrl+R popup, Alt+Shift+C / MacCtrl+Shift+C quick-crop)
+   |-- Tab URL listener --> Queries IndexedDB --> Updates toolbar badge count
+   |-- 3-Tier AI Router (ai_router.js)
+   |     |-- Tier 1: Chrome Built-in AI (LanguageModel API, on-device, languages: ["en"])
+   |     |-- Tier 2: Optional User BYOK (OpenAI-compatible / Gemini REST)
+   |     `-- Tier 3: Deterministic JS Parser (regex dates + priority + Taglish/speech rules)
+   |-- Conflict Radar (conflict_radar.js) --> Checks IndexedDB date/time overlaps
+   `-- Sync Manager (sync_queue.js)
+         |-- Google Calendar (chrome.identity + .ics/template link fallback)
+         `-- Todoist API v1 (OAuth 2.0 PKCE + Personal Token + chrome.alarms retry queue)
 
 [Local Storage]
-   ├── IndexedDB: MikeRossDB (items, sync_queue)
-   └── chrome.storage.local (user preferences, BYOK config, OAuth state)
+   |-- IndexedDB: MikeRossDB (items, sync_queue)
+   |-- chrome.storage.local (settings incl. ui_mode, BYOK config, OAuth state)
+   `-- chrome.storage.session (ephemeral scan_session & clip_crop_session)
 ```
 
 ---
@@ -161,8 +168,9 @@
 
 ## 4.2 `chrome.storage.local` Keys
 
-- `settings`: `{ default_priority: 'medium', default_tags: [], auto_badge: true, byok_enabled: false, byok_endpoint: '', byok_model: '', byok_api_key: '' }`
-- `todoist_auth`: `{ access_token, refresh_token, expires_at }` (PKCE tokens)
+- `settings`: `{ ui_mode: 'omnibox', default_priority: 'medium', default_tags: [], auto_badge: true, auto_archive_days: 30, auto_delete_archived: false, force_offline_parser: false, byok_enabled: false, byok_endpoint: '', byok_model: '', byok_api_key: '', google_client_id: '', todoist_client_id: '' }`
+- `google_auth`: `{ mode, connected, access_token?, expires_at?, connected_at }`
+- `todoist_auth`: `{ mode, access_token, refresh_token?, expires_at?, connected_at }`
 
 ---
 
@@ -253,33 +261,36 @@ Both Tier 1 and Tier 2 MUST return an object matching this schema (single-item c
 
 ---
 
-# 7. TRUSTWORTHY IRIS VIOLET SAAS DESIGN SYSTEM
+# 7. WARM EDITORIAL & IRIS VIOLET DESIGN SYSTEM (OMNIBOX + CLASSIC)
 
 ## 7.1 Visual Philosophy
-Clean, trustworthy, plain-English SaaS utility aesthetic (inspired by Grammarly, Scribbr, Loom, and Stripe). Crisp `#F8FAFC` slate canvas, flat `#FFFFFF` `10px`-radius cards with `1px solid #E2E8F0` hairline borders, `8px`-radius controls, solid **Iris Violet (`#5B46E5`)** primary actions, `tabular-nums` alignment on dates/timers/counts, quiet borderless empty states, and literal plain-English microcopy—zero neon gradients, zero puffy pill stacks, zero dramatic jargon.
+Calm, low-friction, human-centric utility aesthetic inspired by Claude's warm editorial paper composer and Spotlight-style instant capture. Built on a `#FAF9F5` warm paper canvas, flat `#FFFFFF` `10px`-radius cards with `1px solid #E7E5E4` warm-stone hairline borders, warm charcoal typography (`#1C1917` primary, `#57534E` secondary, `#655F5B` muted metadata, `#A8A29E` input placeholders), `tabular-nums` alignment on all dates/timers/counts, and flat **Iris Violet (`#5B46E5`)** reserved strictly for the Bookmark-Fold mark, `:focus-visible` rings, active listening pulse indicator, and primary submit action—zero gradients, zero glowing shadows, zero multi-pill card clutter, and zero Unicode emojis or decorative dingbats anywhere.
 
 ## 7.2 CSS Design Tokens (`popup.css`)
 
 ```css
 :root {
-  --bg-canvas: #F8FAFC;
+  --bg-canvas: #FAF9F5;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #F1F5F9;
-  --border-subtle: #E2E8F0;
-  --border-strong: #CBD5E1;
-  --text-primary: #0F172A;
-  --text-secondary: #475569;
-  --text-muted: #94A3B8;
+  --bg-subtle: #F2F0EB;
+  --border-subtle: #E7E5E4;
+  --border-strong: #D6D3D1;
+  --text-primary: #1C1917;
+  --text-secondary: #57534E;
+  --text-muted: #655F5B;
+  --text-placeholder: #A8A29E;
   --accent: #5B46E5;
   --accent-hover: #4C38CC;
   --accent-tint: #F3F1FF;
   --accent-border: #DDD6FE;
-  --focus-ring: rgba(91, 70, 229, 0.16);
+  --focus-ring: rgba(91, 70, 229, 0.2);
   --status-warn: #B45309;
   --status-warn-bg: #FEF3C7;
+  --status-warn-border: #FDE68A;
   --status-danger: #BE123C;
   --status-danger-bg: #FFE4E6;
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --status-danger-border: #FECDD3;
+  --shadow-card: 0 1px 2px rgba(28, 25, 23, 0.04);
   --radius-card: 10px;
   --radius-control: 8px;
   --radius-chip: 6px;
@@ -287,24 +298,29 @@ Clean, trustworthy, plain-English SaaS utility aesthetic (inspired by Grammarly,
 }
 ```
 
-## 7.3 Icon Specification (`Bookmark-Fold` Mark)
-- `icon16.png`, `icon48.png`, `icon128.png`: High-contrast rounded-square **Iris Violet (`#5B46E5`)** badge containing a crisp white (`#FFFFFF`) bookmark silhouette with a folded top-right page corner (`#DDD6FE` fold accent at `48x48` and `128x128`; bold pixel-snapped silhouette at `16x16`) for sharp legibility on both light and dark Chrome toolbars.
+## 7.3 Icon Specification (`Bookmark-Fold` Mark & Uniform Inline `<svg>` System)
+- `icon16.png`, `icon48.png`, `icon128.png`: High-contrast rounded-square **Iris Violet (`#5B46E5`)** badge containing a crisp white (`#FFFFFF`) bookmark silhouette with a folded top-right page corner (`#DDD6FE` fold accent at `48x48` and `128x128`; bold pixel-snapped silhouette at `16x16`).
+- **Uniform Monochrome Inline SVGs**: Every UI icon (`microphone`, `crop`, `scan`, `search`, `layout`, `settings`, `submitArrow`, `externalArrow`, `check`, `trash`, `chevronDown`, `close`, `edit`) is rendered as an inline `<svg>` (`16x16` or `18x18`, `viewBox="0 0 24 24"`, `stroke="currentColor"`, `stroke-width="1.75"`, `stroke-linecap="round"`, `stroke-linejoin="round"`, `fill="none"`), built in JS strictly via `document.createElementNS("http://www.w3.org/2000/svg", ...)` with `0` `.innerHTML` usage and `0` Unicode emojis/dingbats.
 
-## 7.4 Popup Layout & UX Principles (380px width × up to 580px height)
-- **Header (44px)**: Clean `#FFFFFF` header with inline Bookmark-Fold `<svg>` + sentence-case **`Ross`** wordmark (`font-weight: 650`, `#0F172A`, `-0.015em` tracking) + Preferences button.
-- **Single Top Navigation Bar (4 tabs)**:
-  1. **Scan** — `"Scan this page"` / `"Scan selected text"` + `"Found on this page"` review checklist + `"Save selected"`.
-  2. **Add** — Persistent unified composer card:
-     - Upper area swaps smoothly between quick text input (`"Add a task or deadline..."`), region crop launcher/preview, and the 60s voice recorder.
-     - Single-row bottom toolbar (`380px`-safe, `nowrap`) with compact icon+label switches (**`Text`**, **`Crop`**, **`Voice`**) on the left and **`Details`** + `8px`-radius **`Save`** on the right.
-     - **`"Open tasks"`** list below (with quiet canvas-level empty text when empty).
-  3. **Saved** — Surfaces `"On this page"` and `"Also on {domain}"` open tasks with 1-click `View on page ↗` deep-link jump, search bar, and filter chips (`All`, `Open`, `Events`, `High`, `Archived`).
-  4. **Upcoming** — Plain-English grouped schedule (`Time overlaps`, `Overdue`, `Today`, `Upcoming`, `No date`, `Completed`) + Calendar/`.ics`/Todoist sync chips.
-- **Human-Centric Card & Empty-State Rules**:
-  - `18px` rounded checkboxes with smooth `#5B46E5` completion fill.
-  - Natural 12-hour date/time labels (`Today · 5:00 PM`, `Tomorrow · 9:30 AM`) rendered with `font-variant-numeric: tabular-nums`.
-  - Empty states render quietly centered on the `#F8FAFC` canvas without elevated white boxes.
-  - Never repeat raw input underneath cleaned titles, and never show raw `%` confidence badges (only show `"Double-check details"` when `confidence < 0.5`).
+## 7.4 Dual-Layout Popup UX (`380px` width × up to `580px` height)
+- **Single-DOM State Machine (`document.body.dataset.uiMode = "omnibox" | "classic"`)**:
+  - Default `ui_mode` is `"omnibox"` (persisted in `chrome.storage.local` under `settings.ui_mode`).
+  - Zero duplicate `#item-form` or duplicate element `id`s: switching between **Quick Omnibox** and **Classic Tabs** via `#toggle-ui-mode` (or Preferences `Layout`) preserves live typed text, active voice transcripts, cropped snippet thumbnails, and scanned page drafts without breaking listeners.
+- **Header (`44px`)**: `#FFFFFF` bar with Bookmark-Fold `<svg>` + **`Ross`** wordmark on the left, and compact `<svg>` icon buttons on the right: Search toggle (`#omnibox-search-toggle`, Omnibox mode), Layout toggle (`#toggle-ui-mode`), and Preferences (`#settings-toggle`).
+- **Global Keyboard Shortcuts (`manifest.json` `"commands"`, `0` new permissions)**:
+  - `_execute_action` (`Alt+R` default, `MacCtrl+R` on macOS): Opens Ross and auto-focuses `#quick-capture-input` for instant typing + `Enter` save.
+  - `quick-crop` (`Alt+Shift+C` default, `MacCtrl+Shift+C` on macOS): Handled in `background.js` (`chrome.commands.onCommand`) to inject/toggle `crop_tool.css` and `crop_tool.js` idempotently on the active tab while catching protected `chrome://` tabs without console errors.
+  - Preferences displays active `chrome.commands.getAll()` bindings alongside a button opening `chrome://extensions/shortcuts`.
+- **Mode A — Quick Omnibox (Default)**:
+  - **Unified Composer Card**: Single prompt (`"Write, paste, or dictate a task..."`) with live schedule/priority chips shown only when detected, 1-tap Microphone `<svg>` button (inline Iris Violet pulse dot + tabular `0:00` timer), 1-tap Region Crop `<svg>` button (restoring cropped snippets as a compact removable thumbnail inside the composer), `Details` disclosure, and Iris Violet submit arrow button.
+  - **Conversational & Taglish Cleanup on `Enter`**: Clean short inputs save instantaneously via `deterministic_parser.js`; voice transcripts or conversational/multi-clause/Taglish inputs (when `Offline parser only` is OFF) route through `routeSingleCapture()` (`expectedInputs`/`expectedOutputs` strictly `languages: ["en"]`) with a bounded `3.5s` timeout fallback to `deterministic_parser.js` so saving never stalls.
+  - **Contextual Inline Scan Bar**: Quiet `"Scan this page"` / `"Scan selected text"` bar directly below the composer (muted cleanly on protected browser tabs), unfolding `#scan-progress-card` and `#scan-review-section` inline.
+  - **Smart Unified Feed**: Surfaces **`On this page`** directly below the composer *only* when open page-linked items exist (hidden when empty), followed by unified **`Upcoming`** groups (`Time overlaps`, `Overdue`, `Today`, `Upcoming`, `No date`, and collapsible `Completed`), plus an inline search bar toggled from `#omnibox-search-toggle`.
+- **Mode B — Classic 4-Tab View (`ui_mode: "classic"`)**:
+  - Preserves the 4-tab navigation bar (**`Scan`**, **`Add`** with `Text`/`Crop`/`Voice` pills + `Open tasks`, **`Saved`** with contextual recall + filters, and **`Upcoming`** with summary counts + schedule groups).
+- **Progressive Disclosure on Saved Task Cards**:
+  - **Collapsed (default)**: Single-row card with `18px` rounded checkbox, single-line title, optional `6px` semantic CSS dot (time overlap/overdue or high priority), and right-aligned `tabular-nums` schedule (`Today, 10:00 PM`).
+  - **Expanded (click or `Enter`/`Space`)**: Smoothly (`140ms ease`) reveals description, subtasks, overlap details, `View on page`, `Calendar`, `.ics`, `Todoist`, inline edit fields, and `Delete`, with `stopPropagation()` on checkbox and inner controls.
 
 ---
 
@@ -327,33 +343,36 @@ Clean, trustworthy, plain-English SaaS utility aesthetic (inspired by Grammarly,
 
 ```
 project-mike-ross/
-├── extension/
-│   ├── manifest.json
-│   ├── popup.html
-│   ├── popup.css
-│   ├── popup.js
-│   ├── background.js
-│   ├── content_script.js
-│   ├── crop_tool.js
-│   ├── crop_tool.css
-│   ├── utils/
-│   │   ├── db.js                  # IndexedDB wrapper (MikeRossDB)
-│   │   ├── ai_router.js           # 3-Tier AI Router (Built-in -> BYOK -> JS)
-│   │   ├── deterministic_parser.js# Offline date/time/priority parser
-│   │   ├── conflict_radar.js      # Schedule overlap & duplicate detector
-│   │   ├── google_calendar.js     # chrome.identity + .ics/deep-link fallback
-│   │   ├── todoist.js             # Todoist API v1 + OAuth 2.0 PKCE
-│   │   └── sync_queue.js          # chrome.alarms exponential backoff
-│   └── icons/
-│       ├── icon16.png
-│       ├── icon48.png
-│       └── icon128.png
-├── docs/
-│   ├── project-mike-ross-SRS-DDD-v3.md
-│   └── privacy-policy.html        # For free GitHub Pages (CWS + Google OAuth)
-├── .gitignore
-├── LICENSE
-└── README.md
+|-- extension/
+|   |-- manifest.json
+|   |-- popup.html
+|   |-- popup.css
+|   |-- popup.js
+|   |-- background.js
+|   |-- content_script.js
+|   |-- crop_tool.js
+|   |-- crop_tool.css
+|   |-- mic_permission.html
+|   |-- mic_permission.js
+|   |-- utils/
+|   |   |-- db.js                   # IndexedDB wrapper (MikeRossDB) & settings
+|   |   |-- ai_router.js            # 3-Tier AI Router (Built-in -> BYOK -> JS)
+|   |   |-- deterministic_parser.js # Offline date/time/priority/Taglish parser
+|   |   |-- conflict_radar.js       # Schedule overlap & duplicate detector
+|   |   |-- google_calendar.js      # chrome.identity + .ics/template fallback
+|   |   |-- todoist.js              # Todoist API v1 + OAuth 2.0 PKCE + Token
+|   |   |-- sync_queue.js           # chrome.alarms exponential backoff
+|   |   `-- icons.js                # Monochrome inline SVG DOM builders (0 innerHTML)
+|   `-- icons/
+|       |-- icon16.png
+|       |-- icon48.png
+|       `-- icon128.png
+|-- docs/
+|   |-- project_mike_ross_srs_ddd_v3.md
+|   `-- privacy-policy.html         # For free GitHub Pages (CWS + Google OAuth)
+|-- AGENTS.md
+|-- .gitignore
+`-- README.md
 ```
 
 ---
@@ -379,6 +398,20 @@ project-mike-ross/
 ## Phase 5: Sync, Settings, Export/Wipe & Chrome Web Store Prep
 - **Deliverables**: `utils/google_calendar.js` (OAuth + `.ics`/deep-link), `utils/todoist.js` (API v1 PKCE), `utils/sync_queue.js`, Settings panel (BYOK, export JSON, delete all data), `docs/privacy-policy.html`, `README.md`.
 - **Acceptance**: End-to-end sync verified for Google Calendar and Todoist; offline sync retries via `chrome.alarms`; extension passes Chrome Web Store manifest/permission review checklist.
+
+## Phase 6: Ross Rebrand, Bookmark-Fold Mark & Unified Composer
+- **Deliverables**: Rebrand to **Ross**, Iris Violet Bookmark-Fold icons (`icon16/48/128.png`), unified `Add` composer (`Text` / `Crop` / `Voice`), plain-English copy across `Scan`, `Add`, `Saved`, and `Upcoming`.
+- **Acceptance**: Crisp visual hierarchy, zero-jargon labels, and 100% backward compatibility with `MikeRossDB` v1.
+
+## Phase 7: Human-Centric Omnibox UX, Global Shortcuts, and Classic View Toggle
+- **Deliverables**:
+  1. Single-DOM dual-layout state machine (`settings.ui_mode: 'omnibox' | 'classic'`, default `'omnibox'`, controlled via `document.body.dataset.uiMode` + `#toggle-ui-mode` header toggle + Preferences control).
+  2. MV3 `"commands"` shortcuts (`_execute_action`: `Alt+R` / `MacCtrl+R` with input auto-focus; idempotent `quick-crop`: `Alt+Shift+C` / `MacCtrl+Shift+C` in `background.js` + `crop_tool.js`) and Preferences shortcut viewer (`chrome.commands.getAll()` + `chrome://extensions/shortcuts` link) with `0` new permissions.
+  3. Warm Editorial Paper (`#FAF9F5`) & Iris Violet (`#5B46E5`) palette across `popup.css`, `mic_permission.html`, and `docs/privacy-policy.html`.
+  4. Zero-friction Omnibox composer (1-tap voice with Iris Violet pulse + `0:00` timer, 1-tap crop with inline removable thumbnail, inline `"Scan this page"` / `"Scan selected text"` unfolding, and conversational/Taglish cleanup on `Enter` with `3.5s` timeout fallback while keeping clean short inputs instantaneous).
+  5. Progressive-disclosure single-row saved task cards (`6px` semantic dot, click/`Enter`/`Space` drawer with inline edit & sync actions) and Smart Feed (`On this page` when non-empty + unified `Upcoming` + header search toggle).
+  6. Uniform monochrome inline `<svg>` system (`utils/icons.js`, `0` `.innerHTML`, `0` Unicode emojis/dingbats across the entire repository).
+- **Acceptance**: All shortcuts, 1-tap voice/crop/scan flows, Taglish `Enter` cleanup, progressive card drawers, mid-draft mode toggles, and automated zero-emoji checks pass in `chrome://extensions` with zero regressions.
 
 ---
 

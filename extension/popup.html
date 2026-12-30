@@ -6,9 +6,9 @@
   <title>Ross</title>
   <link rel="stylesheet" href="./popup.css">
 </head>
-<body>
+<body data-ui-mode="omnibox">
   <div class="app-shell">
-    <!-- Clean SaaS Header -->
+    <!-- Warm Editorial Header -->
     <header class="app-header">
       <div class="brand">
         <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
@@ -19,25 +19,87 @@
         <span class="brand-wordmark">Ross</span>
       </div>
 
-      <button
-        id="settings-toggle"
-        class="icon-btn"
-        type="button"
-        aria-label="Preferences"
-        aria-expanded="false"
-        aria-controls="settings-panel"
-        title="Preferences"
-      >
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="3"></circle>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-        </svg>
-      </button>
+      <div class="header-actions">
+        <button
+          id="omnibox-search-toggle"
+          class="icon-btn omnibox-only-flex"
+          type="button"
+          aria-label="Search tasks"
+          aria-expanded="false"
+          aria-controls="omnibox-search-bar"
+          title="Search tasks"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7.5"></circle>
+            <line x1="20" y1="20" x2="16.35" y2="16.35"></line>
+          </svg>
+        </button>
+
+        <button
+          id="toggle-ui-mode"
+          class="icon-btn"
+          type="button"
+          aria-label="Switch to Classic 4-tab view"
+          title="Switch to Classic 4-tab view"
+        >
+          <svg class="icon-when-omnibox" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+            <line x1="3" y1="9" x2="21" y2="9"></line>
+            <line x1="9" y1="4" x2="9" y2="9"></line>
+            <line x1="15" y1="4" x2="15" y2="9"></line>
+          </svg>
+          <svg class="icon-when-classic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="3"></rect>
+            <line x1="7" y1="10" x2="17" y2="10"></line>
+            <line x1="7" y1="14" x2="13" y2="14"></line>
+          </svg>
+        </button>
+
+        <button
+          id="settings-toggle"
+          class="icon-btn"
+          type="button"
+          aria-label="Preferences"
+          aria-expanded="false"
+          aria-controls="settings-panel"
+          title="Preferences"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
     </header>
 
     <!-- Collapsible Preferences Sheet -->
     <section id="settings-panel" class="settings-sheet" hidden>
       <div class="settings-card">
+        <div class="settings-row">
+          <div>
+            <div class="settings-title">Layout</div>
+            <div class="settings-sub">Quick Omnibox or Classic 4-tab view</div>
+          </div>
+          <select id="setting-ui-mode" class="input-select input-select-compact" aria-label="Layout mode">
+            <option value="omnibox">Quick Omnibox</option>
+            <option value="classic">Classic Tabs</option>
+          </select>
+        </div>
+
+        <div class="settings-divider"></div>
+
+        <div class="settings-row">
+          <div>
+            <div class="settings-title">Keyboard shortcuts</div>
+            <div id="shortcuts-summary" class="settings-sub settings-shortcuts-sub">Alt+R open · Alt+Shift+C crop</div>
+          </div>
+          <button type="button" id="open-shortcuts-btn" class="btn btn-secondary btn-xs">
+            Shortcuts
+          </button>
+        </div>
+
+        <div class="settings-divider"></div>
+
         <div class="settings-row">
           <div>
             <div class="settings-title">Default priority</div>
@@ -298,8 +360,8 @@
       </div>
     </section>
 
-    <!-- Single Structured Top Navigation Bar -->
-    <nav class="top-nav" role="tablist" aria-label="Views">
+    <!-- Classic 4-Tab Navigation Bar (hidden in Omnibox mode via [data-ui-mode="omnibox"]) -->
+    <nav id="classic-top-nav" class="top-nav classic-only-grid" role="tablist" aria-label="Views">
       <button class="capsule-tab" role="tab" type="button" data-tab="scan" aria-selected="false" aria-controls="panel-scan">
         <span>Scan</span>
         <span id="scan-draft-badge" class="tab-badge" hidden>0</span>
@@ -317,94 +379,40 @@
       </button>
     </nav>
 
-    <!-- Scrollable Slate Canvas Viewport -->
+    <!-- Scrollable Warm Paper Viewport -->
     <main class="viewport">
-      <!-- TAB 1: SCAN -->
-      <section id="panel-scan" class="tab-panel" role="tabpanel" data-panel="scan" hidden>
-        <!-- Interrupted Scan Resume Banner -->
-        <div id="scan-resume-banner" class="surface-card resume-banner" hidden>
-          <div class="resume-copy">
-            <div class="resume-title">Previous scan was interrupted</div>
-            <div id="resume-sub" class="resume-sub">Ready to finish from your saved page snapshot.</div>
-          </div>
-          <div class="resume-actions">
-            <button type="button" id="resume-scan-btn" class="btn btn-primary btn-xs">Resume</button>
-            <button type="button" id="dismiss-resume-btn" class="text-btn">Dismiss</button>
-          </div>
-        </div>
+      <!-- Inline Omnibox Search Bar (toggled by header search button) -->
+      <div id="omnibox-search-bar" class="search-box omnibox-search-box omnibox-only-flex" hidden>
+        <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7.5"></circle>
+          <line x1="20" y1="20" x2="16.35" y2="16.35"></line>
+        </svg>
+        <input
+          id="omnibox-search-input"
+          type="search"
+          class="search-input search-input-with-clear"
+          placeholder="Search tasks, notes, sites, or #tags..."
+        >
+        <button
+          type="button"
+          id="omnibox-search-clear"
+          class="search-clear-btn"
+          aria-label="Close search"
+          title="Close search"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
 
-        <!-- Scan Launch Card -->
-        <div id="scan-launch-card" class="surface-card scan-hero-card">
-          <div class="scan-hero-top">
-            <span id="scan-context-pill" class="status-pill">Current page</span>
-          </div>
-          <h2 id="scan-heading" class="card-heading">Scan this page</h2>
-          <p id="scan-copy" class="card-copy">
-            Pull tasks, dates, and meetings from this page with links back to the exact line.
-          </p>
-
-          <div class="stack-actions">
-            <button type="button" id="scan-page-btn" class="btn btn-primary btn-block">
-              Scan this page
-            </button>
-            <button type="button" id="jump-to-clip-btn" class="btn btn-secondary btn-block" hidden>
-              Add a task manually
-            </button>
-          </div>
-        </div>
-
-        <!-- Active Scanning / Model Download Progress Card -->
-        <div id="scan-progress-card" class="surface-card scan-progress-card" hidden>
-          <div class="progress-row">
-            <span class="spinner" aria-hidden="true"></span>
-            <div class="progress-text-col">
-              <div id="scan-progress-title" class="progress-title">Scanning page for tasks and dates...</div>
-              <div id="scan-progress-sub" class="progress-sub">Processed privately on your device</div>
-            </div>
-          </div>
-
-          <div id="scan-download-track" class="progress-track" hidden>
-            <div id="scan-download-fill" class="progress-fill"></div>
-          </div>
-
-          <div class="progress-actions">
-            <button type="button" id="cancel-scan-btn" class="btn btn-secondary btn-xs">
-              Cancel
-            </button>
-          </div>
-        </div>
-
-        <p id="scan-feedback" class="form-feedback" role="status" aria-live="polite" hidden></p>
-
-        <!-- Batch Review Checklist -->
-        <div id="scan-review-section" class="list-section" hidden>
-          <div class="section-bar">
-            <div>
-              <h2 class="section-title">Found on this page</h2>
-              <span id="scan-results-meta" class="section-meta"></span>
-            </div>
-            <div class="batch-toolbar-actions">
-              <button type="button" id="scan-select-all-btn" class="text-btn text-btn-accent">Deselect all</button>
-              <button type="button" id="scan-discard-btn" class="text-btn">Clear</button>
-            </div>
-          </div>
-
-          <div id="scan-drafts-list" class="items-list"></div>
-
-          <div class="batch-save-bar">
-            <button type="button" id="save-selected-btn" class="btn btn-primary btn-block">
-              Save selected
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <!-- TAB 2: ADD (Persistent Unified Composer + Open Tasks) -->
+      <!-- COMPOSER PANEL (Single-DOM #item-form shared by Quick Omnibox & Classic Add) -->
       <section id="panel-clip" class="tab-panel" role="tabpanel" data-panel="clip">
         <form id="item-form" class="surface-card capture-card" novalidate>
-          <!-- Upper Body: Region Crop Launcher / Preview (visible in Crop mode) -->
+          <!-- Region Crop Attachment / Classic Crop Launcher -->
           <div id="screenshot-mode-box" class="mode-context-box" hidden>
-            <div id="crop-empty-bar" class="crop-empty-bar">
+            <div id="crop-empty-bar" class="crop-empty-bar classic-only-flex">
               <p id="crop-empty-copy" class="mode-helper-copy">
                 Select any area on this page to pull a task or date.
               </p>
@@ -414,26 +422,38 @@
             </div>
 
             <div id="crop-preview-card" class="crop-preview-card" hidden>
-              <div class="crop-preview-header">
-                <div class="crop-preview-badges">
-                  <span id="crop-source-pill" class="status-pill">Snippet</span>
-                  <span id="crop-status-pill" class="status-pill status-pill-muted">Ready</span>
+              <div class="crop-attachment-row">
+                <div class="crop-thumb-frame">
+                  <img id="crop-preview-img" class="crop-preview-img" alt="Selected webpage area">
                 </div>
-                <div class="crop-preview-actions">
-                  <button type="button" id="analyze-crop-btn" class="smart-pill-btn" hidden>
-                    Analyze image
-                  </button>
-                  <button type="button" id="recapture-crop-btn" class="text-btn text-btn-accent">
-                    Recapture
-                  </button>
-                  <button type="button" id="discard-crop-btn" class="text-btn">
-                    Discard
-                  </button>
-                </div>
-              </div>
 
-              <div class="crop-thumb-frame">
-                <img id="crop-preview-img" class="crop-preview-img" alt="Selected webpage area">
+                <div class="crop-attachment-meta">
+                  <div class="crop-preview-badges">
+                    <span id="crop-source-pill" class="status-pill">Snippet</span>
+                    <span id="crop-status-pill" class="status-pill status-pill-muted">Ready</span>
+                  </div>
+                  <div class="crop-preview-actions">
+                    <button type="button" id="analyze-crop-btn" class="smart-pill-btn" hidden>
+                      Analyze image
+                    </button>
+                    <button type="button" id="recapture-crop-btn" class="text-btn text-btn-accent">
+                      Recapture
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  id="discard-crop-btn"
+                  class="icon-btn crop-remove-btn"
+                  aria-label="Remove cropped snippet"
+                  title="Remove snippet"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                  </svg>
+                </button>
               </div>
 
               <div id="crop-download-track" class="progress-track" hidden>
@@ -442,8 +462,8 @@
             </div>
           </div>
 
-          <!-- Upper Body: 60s Voice Recorder (visible in Voice mode) -->
-          <div id="voice-mode-box" class="mode-context-box" hidden>
+          <!-- Classic Voice Mode Recorder Bar (Classic Tabs only) -->
+          <div id="voice-mode-box" class="mode-context-box classic-only-block" hidden>
             <div class="voice-bar">
               <div class="voice-status-wrap">
                 <span id="voice-dot" class="voice-dot" aria-hidden="true"></span>
@@ -458,24 +478,24 @@
             </div>
           </div>
 
-          <!-- Upper Body: Quick Text / Transcript Input -->
+          <!-- Primary Omnibox / Quick Capture Textarea -->
           <label for="quick-capture-input" class="sr-only">Task or deadline</label>
           <textarea
             id="quick-capture-input"
             class="capture-textarea"
             rows="2"
-            maxlength="300"
-            placeholder="Add a task or deadline..."
+            maxlength="500"
+            placeholder="Write, paste, or dictate a task..."
           ></textarea>
 
-          <!-- Live Parsed Preview Chips + Contextual Draft Utilities -->
+          <!-- Live Parsed Preview Chips + Draft Utilities -->
           <div id="draft-meta-bar" class="draft-meta-bar" hidden>
             <div id="preview-chips" class="preview-chips" hidden aria-live="polite"></div>
             <div class="draft-utility-actions">
               <button
                 type="button"
                 id="smart-fill-btn"
-                class="smart-pill-btn"
+                class="smart-pill-btn classic-only-flex"
                 hidden
                 title="Extract subtasks, dates, and details with AI"
               >
@@ -490,11 +510,48 @@
           <!-- Non-Blocking Live Overlap Notice -->
           <div id="clip-conflict-banner" class="conflict-banner" role="status" aria-live="polite" hidden></div>
 
-          <!-- Persistent Single-Row Composer Footer Toolbar (Safeguards #1 & #2) -->
+          <!-- Persistent Composer Footer Toolbar -->
           <div class="capture-bar">
-            <div id="clip-mode-strip" class="composer-modes" role="group" aria-label="Capture mode">
+            <!-- Omnibox 1-Tap Voice & 1-Tap Crop Controls -->
+            <div class="omnibox-tools omnibox-only-flex">
+              <button
+                type="button"
+                id="omnibox-mic-btn"
+                class="composer-icon-btn"
+                aria-label="Dictate task"
+                aria-pressed="false"
+                title="Dictate with microphone"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="2" width="6" height="11" rx="3"></rect>
+                  <path d="M5 10a7 7 0 0 0 14 0"></path>
+                  <line x1="12" y1="17" x2="12" y2="21"></line>
+                </svg>
+              </button>
+
+              <span id="omnibox-voice-pill" class="omnibox-voice-pill" role="status" aria-live="polite" hidden>
+                <span class="omnibox-voice-dot" aria-hidden="true"></span>
+                <span id="omnibox-voice-timer" class="omnibox-voice-timer">0:00</span>
+              </span>
+
+              <button
+                type="button"
+                id="omnibox-crop-btn"
+                class="composer-icon-btn"
+                aria-label="Capture area on page"
+                title="Capture area on page (Alt+Shift+C)"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M6 2v14a2 2 0 0 0 2 2h14"></path>
+                  <path d="M18 22V8a2 2 0 0 0-2-2H2"></path>
+                </svg>
+              </button>
+            </div>
+
+            <!-- Classic 3-Mode Switcher (Classic Tabs only) -->
+            <div id="clip-mode-strip" class="composer-modes classic-only-flex" role="group" aria-label="Capture mode">
               <button type="button" class="mode-pill is-active" data-clip-mode="text" aria-pressed="true" title="Type a task">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <line x1="4" y1="7" x2="20" y2="7"></line>
                   <line x1="4" y1="12" x2="16" y2="12"></line>
                   <line x1="4" y1="17" x2="12" y2="17"></line>
@@ -502,14 +559,14 @@
                 <span>Text</span>
               </button>
               <button type="button" class="mode-pill" data-clip-mode="screenshot" aria-pressed="false" title="Select area on page">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M6 2v14a2 2 0 0 0 2 2h14"></path>
                   <path d="M18 22V8a2 2 0 0 0-2-2H2"></path>
                 </svg>
                 <span>Crop</span>
               </button>
               <button type="button" class="mode-pill" data-clip-mode="voice" aria-pressed="false" title="Dictate a voice note">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="9" y="2" width="6" height="11" rx="3"></rect>
                   <path d="M5 10a7 7 0 0 0 14 0"></path>
                   <line x1="12" y1="17" x2="12" y2="21"></line>
@@ -527,13 +584,23 @@
                 aria-controls="details-drawer"
               >
                 <span id="toggle-details-label">Details</span>
-                <svg class="chevron-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg class="chevron-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <polyline points="6 9 12 15 18 9"></polyline>
                 </svg>
               </button>
 
-              <button type="submit" id="save-item-btn" class="btn btn-primary btn-save">
-                Save
+              <button
+                type="submit"
+                id="save-item-btn"
+                class="btn btn-primary btn-save"
+                aria-label="Save task"
+                title="Save task (Enter)"
+              >
+                <span class="save-label-classic">Save</span>
+                <svg class="save-icon-omnibox" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="12" y1="19" x2="12" y2="5"></line>
+                  <polyline points="6 11 12 5 18 11"></polyline>
+                </svg>
               </button>
             </div>
           </div>
@@ -616,8 +683,27 @@
           <p id="form-feedback" class="form-feedback" role="status" aria-live="polite" hidden></p>
         </form>
 
-        <!-- Open Tasks Section -->
-        <div class="list-section">
+        <!-- Contextual Inline "Scan this page" Bar (Omnibox mode) -->
+        <div id="omnibox-scan-bar" class="omnibox-scan-bar omnibox-only-flex">
+          <button type="button" id="omnibox-scan-btn" class="omnibox-scan-btn">
+            <span class="omnibox-scan-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 7V5a2 2 0 0 1 2-2h2"></path>
+                <path d="M16 3h2a2 2 0 0 1 2 2v2"></path>
+                <path d="M20 17v2a2 2 0 0 1-2 2h-2"></path>
+                <path d="M8 21H6a2 2 0 0 1-2-2v-2"></path>
+                <line x1="7" y1="9" x2="17" y2="9"></line>
+                <line x1="7" y1="13" x2="15" y2="13"></line>
+                <line x1="7" y1="17" x2="12" y2="17"></line>
+              </svg>
+              <span id="omnibox-scan-label" class="omnibox-scan-label">Scan this page</span>
+            </span>
+            <span id="omnibox-scan-meta" class="omnibox-scan-meta"></span>
+          </button>
+        </div>
+
+        <!-- Classic Add Open Tasks Section (Classic mode only) -->
+        <div id="classic-open-section" class="list-section classic-only-flex">
           <div class="section-bar">
             <h2 class="section-title">Open tasks</h2>
             <span id="clip-saved-summary" class="section-meta"></span>
@@ -626,12 +712,97 @@
         </div>
       </section>
 
-      <!-- TAB 3: SAVED -->
+      <!-- SCAN PANEL (Shared Single-DOM: unfolds inline in Omnibox OR inside Scan tab in Classic) -->
+      <section id="panel-scan" class="tab-panel" role="tabpanel" data-panel="scan" hidden>
+        <!-- Interrupted Scan Resume Banner -->
+        <div id="scan-resume-banner" class="surface-card resume-banner" hidden>
+          <div class="resume-copy">
+            <div class="resume-title">Previous scan was interrupted</div>
+            <div id="resume-sub" class="resume-sub">Ready to finish from your saved page snapshot.</div>
+          </div>
+          <div class="resume-actions">
+            <button type="button" id="resume-scan-btn" class="btn btn-primary btn-xs">Resume</button>
+            <button type="button" id="dismiss-resume-btn" class="text-btn">Dismiss</button>
+          </div>
+        </div>
+
+        <!-- Classic Scan Launch Hero Card (Classic Scan tab only) -->
+        <div id="scan-launch-card" class="surface-card scan-hero-card classic-only-block">
+          <div class="scan-hero-top">
+            <span id="scan-context-pill" class="status-pill">Current page</span>
+          </div>
+          <h2 id="scan-heading" class="card-heading">Scan this page</h2>
+          <p id="scan-copy" class="card-copy">
+            Pull tasks, dates, and meetings from this page with links back to the exact line.
+          </p>
+
+          <div class="stack-actions">
+            <button type="button" id="scan-page-btn" class="btn btn-primary btn-block">
+              Scan this page
+            </button>
+            <button type="button" id="jump-to-clip-btn" class="btn btn-secondary btn-block" hidden>
+              Add a task manually
+            </button>
+          </div>
+        </div>
+
+        <!-- Active Scanning / Model Download Progress Card -->
+        <div id="scan-progress-card" class="surface-card scan-progress-card" hidden>
+          <div class="progress-row">
+            <span class="spinner" aria-hidden="true"></span>
+            <div class="progress-text-col">
+              <div id="scan-progress-title" class="progress-title">Scanning page for tasks and dates...</div>
+              <div id="scan-progress-sub" class="progress-sub">Processed privately on your device</div>
+            </div>
+          </div>
+
+          <div id="scan-download-track" class="progress-track" hidden>
+            <div id="scan-download-fill" class="progress-fill"></div>
+          </div>
+
+          <div class="progress-actions">
+            <button type="button" id="cancel-scan-btn" class="btn btn-secondary btn-xs">
+              Cancel
+            </button>
+          </div>
+        </div>
+
+        <p id="scan-feedback" class="form-feedback" role="status" aria-live="polite" hidden></p>
+
+        <!-- Batch Review Checklist -->
+        <div id="scan-review-section" class="list-section" hidden>
+          <div class="section-bar">
+            <div>
+              <h2 class="section-title">Found on this page</h2>
+              <span id="scan-results-meta" class="section-meta"></span>
+            </div>
+            <div class="batch-toolbar-actions">
+              <button type="button" id="scan-select-all-btn" class="text-btn text-btn-accent">Deselect all</button>
+              <button type="button" id="scan-discard-btn" class="text-btn">Clear</button>
+            </div>
+          </div>
+
+          <div id="scan-drafts-list" class="items-list"></div>
+
+          <div class="batch-save-bar">
+            <button type="button" id="save-selected-btn" class="btn btn-primary btn-block">
+              Save selected
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- OMNIBOX SMART UNIFIED FEED (On this page + Upcoming groups + Completed) -->
+      <section id="omnibox-feed" class="omnibox-feed omnibox-only-flex" aria-label="Tasks">
+        <div id="omnibox-items-list" class="items-list"></div>
+      </section>
+
+      <!-- CLASSIC TAB 3: SAVED -->
       <section id="panel-recall" class="tab-panel" role="tabpanel" data-panel="recall" hidden>
         <div class="search-box">
-          <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="8"></circle>
-            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7.5"></circle>
+            <line x1="20" y1="20" x2="16.35" y2="16.35"></line>
           </svg>
           <input
             id="recall-search-input"
@@ -652,7 +823,7 @@
         <div id="recall-items-list" class="items-list"></div>
       </section>
 
-      <!-- TAB 4: UPCOMING -->
+      <!-- CLASSIC TAB 4: UPCOMING -->
       <section id="panel-briefing" class="tab-panel" role="tabpanel" data-panel="briefing" hidden>
         <div class="surface-card stats-card">
           <div class="stat-item">
