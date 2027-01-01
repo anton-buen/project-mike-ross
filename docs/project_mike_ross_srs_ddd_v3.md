@@ -30,7 +30,7 @@
 
 ## 1.1 Product Vision
 
-**Ross** (`Ross — Page Tasks & Deadline Helper`) is a trustworthy, plain-English Chrome extension with local browser memory. Instead of acting as a passive single-item clipper, it combines two core capabilities:
+**Ross** (`Ross — Page Tasks & Deadlines`) is a trustworthy, plain-English Chrome extension with local browser memory. Instead of acting as a passive single-item clipper, it combines two core capabilities:
 
 1. **Angle A — Batch Page Extraction (`Scan`)**: Reads the active webpage (syllabus, email thread, Slack/Discord channel, client doc) or a quick capture (`Text`, `Crop`, or `Voice` in `Add`) and extracts **all** tasks, events, deadlines, and subtasks in one pass—attaching a browser **text-fragment deep-link** (`#:~:text=...`) back to the exact source sentence.
 2. **Angle B — Contextual Recall & Overlap Detection (`Saved` & `Upcoming`)**: Indexes every saved item locally in `IndexedDB` (`MikeRossDB`) by domain/URL, date/time, and keywords. It flags schedule overlaps *before* you save a new item, and quietly updates the Iris Violet (`#5B46E5`) toolbar badge (`2`) whenever you revisit a page that has open tasks linked to it.

@@ -1,4 +1,4 @@
-# Ross — Page Tasks & Deadline Helper (v3.0)
+# Ross — Page Tasks & Deadlines (v3.0)
 
 **Trustworthy, 100% local-first Chrome extension for turning webpages, screenshots, and voice notes into organized tasks and deadlines.**
 
