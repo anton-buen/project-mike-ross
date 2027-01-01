@@ -290,6 +290,13 @@ export async function getGoogleAuthStatus(rawSettings = {}) {
  * @returns {Promise<string>}
  */
 function callChromeGetAuthToken(details) {
+  if (typeof chrome === 'undefined' || typeof chrome.identity?.getAuthToken !== 'function') {
+    return Promise.reject(
+      new Error(
+        'Direct Google sign-in requires Google Chrome (or a Web OAuth Client ID in Preferences). Use one-click "Calendar" links or ".ics" export on any task.'
+      )
+    );
+  }
   return new Promise((resolve, reject) => {
     try {
       chrome.identity.getAuthToken(details, (result) => {
@@ -339,6 +346,13 @@ function removeCachedChromeAuthToken(token) {
  * @returns {Promise<string>}
  */
 function launchWebAuthFlowPromise(details) {
+  if (typeof chrome === 'undefined' || typeof chrome.identity?.launchWebAuthFlow !== 'function') {
+    return Promise.reject(
+      new Error(
+        'Browser OAuth popup is unavailable — use one-click "Calendar" links or ".ics" export on any task.'
+      )
+    );
+  }
   return new Promise((resolve, reject) => {
     try {
       chrome.identity.launchWebAuthFlow(details, (redirectUrl) => {
@@ -377,25 +391,46 @@ export async function connectGoogleCalendarInteractive(rawSettings = {}) {
   }
 
   const manifestClientId = getManifestGoogleClientId();
+  const prefsClientId = String(settings.google_client_id || '').trim();
+
   if (manifestClientId) {
-    const token = await callChromeGetAuthToken({ interactive: true });
-    if (!token) {
-      throw createSyncError('Google sign-in did not return an access token.', { retryable: false });
-    }
-    await chrome.storage.local.set({
-      [GOOGLE_AUTH_STORAGE_KEY]: {
-        mode: 'chrome_identity',
-        connected: true,
-        connected_at: new Date().toISOString()
+    try {
+      const token = await callChromeGetAuthToken({ interactive: true });
+      if (!token) {
+        throw createSyncError('Google sign-in did not return an access token.', {
+          retryable: false
+        });
       }
-    });
-    return { ok: true, mode: 'chrome_identity' };
+      await chrome.storage.local.set({
+        [GOOGLE_AUTH_STORAGE_KEY]: {
+          mode: 'chrome_identity',
+          connected: true,
+          connected_at: new Date().toISOString()
+        }
+      });
+      return { ok: true, mode: 'chrome_identity' };
+    } catch (err) {
+      // On Microsoft Edge / Brave / Chromium forks where chrome.identity.getAuthToken is
+      // unsupported, fall through to launchWebAuthFlow if a Web Client ID is configured,
+      // or surface a friendly message pointing to 1-click Calendar links & .ics export.
+      if (!prefsClientId) {
+        const rawMsg = String(err?.message || '');
+        const isUnsupportedBrowser =
+          /not supported|microsoft edge|brave|function not|not available/i.test(rawMsg);
+        throw createSyncError(
+          isUnsupportedBrowser
+            ? 'Direct Google sign-in is only supported in Google Chrome (or via a Web OAuth Client ID in Preferences). You can use one-click "Calendar" links and ".ics" export on any task with zero setup.'
+            : rawMsg ||
+                'Google sign-in could not complete. Use one-click "Calendar" links or ".ics" export on any task.',
+          { retryable: false }
+        );
+      }
+    }
   }
 
-  const prefsClientId = String(settings.google_client_id || '').trim();
   if (!prefsClientId) {
     throw createSyncError(
-      'Enter a Google OAuth Client ID in Preferences (or use instant "Calendar" / ".ics" with zero setup).',
+      'Enter a Google OAuth Client ID in Preferences (or use one-click "Calendar" links and ".ics" export with zero setup).',
       { retryable: false }
     );
   }

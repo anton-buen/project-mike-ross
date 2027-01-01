@@ -4,6 +4,14 @@
 
 Ross pulls tasks, dates, and meetings from syllabi, email threads, docs, cropped page areas, and live voice notes—complete with verbatim `#:~:text=...` deep links back to the exact sentence on the page, live time-overlap checks before you save, and quiet page badges when you return to a website.
 
+## Availability and Browser Stores
+
+Ross is free, open-source, and available across Chromium browsers:
+
+- **GitHub Releases (Chrome, Edge, Brave, Arc):** Download `ross-v3.0.0.zip` from [GitHub Releases](https://github.com/anton-buen/project-mike-ross/releases), extract it, and load unpacked at `chrome://extensions` (or `edge://extensions`).
+- **Microsoft Edge Add-ons:** Official free store listing for Microsoft Edge (submission in progress).
+- **Chrome Web Store (Community-Driven):** Ross is already packaged and audited for Chrome Web Store compliance, and I intend to publish it on the Chrome Web Store if and only if there is demand for it. If you want one-click Chrome Web Store installation, star this repository or ask on [GitHub Issues](https://github.com/anton-buen/project-mike-ross/issues) — if people ask for it, I will definitely put it up.
+
 ---
 
 ## Core Capabilities
@@ -42,7 +50,7 @@ Ross pulls tasks, dates, and meetings from syllabi, email threads, docs, cropped
 
 ## Local Installation (Zero Build Step)
 
-1. Open Google Chrome and navigate to `chrome://extensions`.
+1. Open Google Chrome (`chrome://extensions`) or Microsoft Edge (`edge://extensions`).
 2. Toggle **Developer mode** ON in the top-right corner.
 3. Click **Load unpacked** and select the [`extension/`](./extension) directory inside this repository.
 4. Pin **Ross** (Iris Violet bookmark-fold icon) to your Chrome toolbar.

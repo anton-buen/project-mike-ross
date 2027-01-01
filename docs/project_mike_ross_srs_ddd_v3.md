@@ -12,7 +12,7 @@
 **Database**: Browser `IndexedDB` + `chrome.storage.local`  
 **AI Engine**: 3-Tier Resilient Router — Chrome Built-in AI (`LanguageModel` Prompt API) → Optional BYOK → Deterministic JS Fallback  
 **Sync Targets**: Google Calendar API (`chrome.identity`) + `.ics`/deep-link fallback, Todoist API v1 (OAuth 2.0 PKCE)  
-**Operating Cost**: $0/month forever (only Google's one-time $5 Chrome Web Store developer registration fee)
+**Operating Cost**: $0/month forever ($0 launch via GitHub Releases + Microsoft Edge Add-ons; Chrome Web Store publication gated on community demand)
 
 ---
 
@@ -412,6 +412,14 @@ project-mike-ross/
   5. Progressive-disclosure single-row saved task cards (`6px` semantic dot, click/`Enter`/`Space` drawer with inline edit & sync actions) and Smart Feed (`On this page` when non-empty + unified `Upcoming` + header search toggle).
   6. Uniform monochrome inline `<svg>` system (`utils/icons.js`, `0` `.innerHTML`, `0` Unicode emojis/dingbats across the entire repository).
 - **Acceptance**: All shortcuts, 1-tap voice/crop/scan flows, Taglish `Enter` cleanup, progressive card drawers, mid-draft mode toggles, and automated zero-emoji checks pass in `chrome://extensions` with zero regressions.
+
+---
+
+# 11. RELEASE & DISTRIBUTION STRATEGY ($0 LAUNCH)
+
+- **GitHub Releases (`$0`)**: Primary universal distribution (`ross-v3.0.0.zip` with POSIX `/` forward-slash paths and `manifest.json` at the archive root) supporting unpacked installation across Google Chrome (`chrome://extensions`), Microsoft Edge (`edge://extensions`), Brave, and Arc.
+- **Microsoft Edge Add-ons (`$0` Partner Center Registration)**: Official one-click store distribution for Microsoft Edge users, backed by automatic graceful fallback to Tier 2 BYOK / Tier 3 local parsing when Chrome's `LanguageModel` API is absent and zero-setup Calendar links / `.ics` export.
+- **Chrome Web Store (Demand-Gated)**: The codebase, manifest, permissions, privacy policy, and 24-bit RGB promotional assets are audited for full Chrome Web Store compliance, with store publication held until community stars or GitHub Issues indicate clear user demand.
 
 ---
 
